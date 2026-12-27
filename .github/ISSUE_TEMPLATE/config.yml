@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: راهنمای فارسی
+    url: https://theholecore.github.io/fa/docs/tunnel/quick-start
+    about: نصب و اتصال، مهاجرت و مدیریت از گذر
+  - name: Tunnel documentation
+    url: https://theholecore.github.io/docs/tunnel/quick-start
+    about: Installation, BackPack compatibility, benchmarks and Gozar enrollment

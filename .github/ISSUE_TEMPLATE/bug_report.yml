@@ -1,0 +1,51 @@
+name: Tunnel issue / گزارش مشکل
+description: Report a reproducible installation, connection or migration problem.
+title: "[Tunnel] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove keys, links, addresses, tokens and configuration files.
+        گزارش عمومی است. لینک اتصال، کلید، توکن، آدرس و فایل تنظیمات را حذف کنید.
+  - type: input
+    id: version
+    attributes:
+      label: Versions and platform / نسخه‌ها و سیستم‌عامل
+      placeholder: TheHole 0.5.0, Linux x86_64, systemd, BackPack version if applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / بخش
+      options:
+        - Installer
+        - Native pairing or forwarding
+        - BackPack link handoff
+        - Port migration
+        - Gozar enrollment
+        - Performance or recovery
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and expected result / مراحل و نتیجهٔ مورد انتظار
+      description: Include direction, transport, workload and steps using placeholders.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Observed result / نتیجهٔ واقعی
+      description: Include sanitized errors. For performance reports specify the test duration, link latency and how CPU and memory were measured.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy / محرمانگی
+      options:
+        - label: I removed credentials, setup links and private host details.
+          required: true

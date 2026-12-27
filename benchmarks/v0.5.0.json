@@ -1,0 +1,937 @@
+{
+  "scope": "Local Linux network namespaces only. No Iran-to-abroad traffic.",
+  "host": {
+    "cpu": "Intel Core i7-7700HQ, 4 cores, 8 threads",
+    "os": "Linux 6.18 x86_64"
+  },
+  "engines": {
+    "tht": {
+      "version": "0.5.0",
+      "sha256": "6c48390dbbe83a9efe4b4a2ab5426f9114f1e2676566f870991e0039ef860590"
+    },
+    "bp": {
+      "version": "2.2.0",
+      "sha256": "d64c2e38339d1bf0284c2e873b9877692c20b276352bd36fde4e6709e07471f4"
+    }
+  },
+  "profiles": {
+    "clean": "loopback, 5 x 128 MiB",
+    "loss": "40 ms each way, netem loss 0.1%, seed 9231, MTU 1500, 3 x 32 MiB",
+    "soak": "loss profile, 300 s, 8 x 8 KiB per cycle"
+  },
+  "definitions": {
+    "median_mbps": "TCP verified payload in one direction, decimal Mbit/s, excludes echoed bytes",
+    "peak_mib": "sampled sum of process RSS during bulk transfer",
+    "mean_cpu_s_per_gib": "two processes, user plus system, per GiB of one-way payload",
+    "recovery_ms": "start of dialer relaunch to verified echo via a new connection, after 700 ms down",
+    "startup_ms": "harness elapsed time to first response, includes 180 ms startup spacing",
+    "ok": "all phases completed within harness limits, including restart"
+  },
+  "interop": {
+    "setup_link": "synthetic BackPack v2, reverse TCP via tht addtunnel with official BackPack on both ends, isolated ExecStart runner",
+    "tcp_echo_bytes": 1048576,
+    "migration": "v2 direct and reverse, fresh native pairs, each verified TCP 1048576 bytes and UDP 100 x 1024 bytes"
+  },
+  "primary": [
+    {
+      "mode": "bp-quic",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 264.6,
+      "base_mib": 74.48,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        1345.87,
+        1425.94,
+        1436.7,
+        1529.26,
+        1474.98
+      ],
+      "median_mbps": 1436.7,
+      "cpu_s_per_gib": [
+        21.28,
+        21.76,
+        21.68,
+        21.2,
+        21.52
+      ],
+      "mean_cpu_s_per_gib": 21.488,
+      "peak_mib": 105.74,
+      "new_session_ms": 0.69,
+      "idle64_mib": 102.11,
+      "idle64_fds": 143,
+      "recovery_ms": [
+        106.3,
+        108.9,
+        107.3
+      ]
+    },
+    {
+      "mode": "tht-quic",
+      "profile": "clean",
+      "ok": false,
+      "startup_ms": 345.0,
+      "base_mib": 16.89,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        1319.33,
+        1238.72,
+        1204.6,
+        1403.72,
+        1415.9
+      ],
+      "median_mbps": 1319.33,
+      "cpu_s_per_gib": [
+        12.72,
+        12.72,
+        12.48,
+        12.64,
+        12.48
+      ],
+      "mean_cpu_s_per_gib": 12.608,
+      "peak_mib": 35.1,
+      "new_session_ms": 0.69,
+      "idle64_mib": 33.45,
+      "idle64_fds": 151,
+      "recovery_ms": [],
+      "failure": "RuntimeError"
+    },
+    {
+      "mode": "tht-wss",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 345.2,
+      "base_mib": 16.93,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        2100.78,
+        1377.19,
+        1854.22,
+        2193.75,
+        1972.88
+      ],
+      "median_mbps": 1972.88,
+      "cpu_s_per_gib": [
+        8.48,
+        10.16,
+        9.12,
+        8.56,
+        8.8
+      ],
+      "mean_cpu_s_per_gib": 9.024,
+      "peak_mib": 27.7,
+      "new_session_ms": 0.98,
+      "idle64_mib": 24.9,
+      "idle64_fds": 150,
+      "recovery_ms": [
+        1135.9,
+        3079.2,
+        7124.3
+      ]
+    },
+    {
+      "mode": "bp-wss",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 263.6,
+      "base_mib": 80.73,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        1407.26,
+        1302.84,
+        1255.63,
+        1410.66,
+        1424.42
+      ],
+      "median_mbps": 1407.26,
+      "cpu_s_per_gib": [
+        6.16,
+        6.32,
+        6.16,
+        6.0,
+        6.32
+      ],
+      "mean_cpu_s_per_gib": 6.192,
+      "peak_mib": 99.6,
+      "new_session_ms": 0.78,
+      "idle64_mib": 107.21,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3077.9,
+        3080.0,
+        3079.0
+      ]
+    },
+    {
+      "mode": "bp-tcp",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 263.5,
+      "base_mib": 74.14,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        1399.63,
+        1358.74,
+        1461.66,
+        1309.93,
+        1374.98
+      ],
+      "median_mbps": 1374.98,
+      "cpu_s_per_gib": [
+        3.6,
+        3.6,
+        3.68,
+        3.44,
+        3.84
+      ],
+      "mean_cpu_s_per_gib": 3.632,
+      "peak_mib": 84.32,
+      "new_session_ms": 0.66,
+      "idle64_mib": 84.49,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3079.1,
+        3078.8,
+        3080.5
+      ]
+    },
+    {
+      "mode": "tht-h2",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 346.1,
+      "base_mib": 16.56,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        2098.52,
+        2022.98,
+        2342.96,
+        2167.91,
+        2243.84
+      ],
+      "median_mbps": 2167.91,
+      "cpu_s_per_gib": [
+        6.64,
+        6.8,
+        6.24,
+        6.56,
+        6.4
+      ],
+      "mean_cpu_s_per_gib": 6.528,
+      "peak_mib": 23.09,
+      "new_session_ms": 0.73,
+      "idle64_mib": 21.99,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1136.2,
+        3079.0,
+        7138.4
+      ]
+    },
+    {
+      "mode": "tht-h2-lean",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 345.1,
+      "base_mib": 16.25,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        2102.16,
+        2579.83,
+        2507.16,
+        2231.98,
+        2304.21
+      ],
+      "median_mbps": 2304.21,
+      "cpu_s_per_gib": [
+        5.76,
+        5.04,
+        5.2,
+        6.0,
+        5.92
+      ],
+      "mean_cpu_s_per_gib": 5.584,
+      "peak_mib": 25.14,
+      "new_session_ms": 0.5,
+      "idle64_mib": 24.8,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1135.1,
+        3078.7,
+        7063.1
+      ]
+    },
+    {
+      "mode": "bp-tcpmux",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 264.2,
+      "base_mib": 51.86,
+      "mib_per_round": 128,
+      "rates_mbps": [
+        1089.58,
+        1285.9,
+        1265.55,
+        1264.53,
+        1246.58
+      ],
+      "median_mbps": 1264.53,
+      "cpu_s_per_gib": [
+        7.6,
+        7.92,
+        7.76,
+        7.68,
+        7.76
+      ],
+      "mean_cpu_s_per_gib": 7.744,
+      "peak_mib": 76.34,
+      "new_session_ms": 0.77,
+      "idle64_mib": 79.43,
+      "idle64_fds": 162,
+      "recovery_ms": [
+        3081.1,
+        3080.0,
+        3077.1
+      ]
+    },
+    {
+      "mode": "bp-quic",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 490.1,
+      "base_mib": 61.88,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        9.13,
+        8.34,
+        11.02
+      ],
+      "median_mbps": 9.13,
+      "cpu_s_per_gib": [
+        181.12,
+        196.48,
+        187.2
+      ],
+      "mean_cpu_s_per_gib": 188.267,
+      "peak_mib": 87.8,
+      "new_session_ms": 81.28,
+      "idle64_mib": 83.26,
+      "idle64_fds": 143,
+      "recovery_ms": [
+        313.3,
+        309.7,
+        311.8
+      ],
+      "netem_packets": 180884,
+      "netem_drops": 106
+    },
+    {
+      "mode": "tht-quic",
+      "profile": "loss",
+      "ok": false,
+      "startup_ms": 586.6,
+      "base_mib": 16.9,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        11.54,
+        11.92,
+        8.33
+      ],
+      "median_mbps": 11.54,
+      "cpu_s_per_gib": [
+        62.08,
+        60.48,
+        61.76
+      ],
+      "mean_cpu_s_per_gib": 61.44,
+      "peak_mib": 51.11,
+      "new_session_ms": 81.31,
+      "idle64_mib": 47.63,
+      "idle64_fds": 151,
+      "recovery_ms": [],
+      "failure": "RuntimeError",
+      "netem_packets": 159092,
+      "netem_drops": 50
+    },
+    {
+      "mode": "tht-wss",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 668.2,
+      "base_mib": 16.96,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.43,
+        7.47,
+        7.59
+      ],
+      "median_mbps": 7.47,
+      "cpu_s_per_gib": [
+        28.48,
+        29.12,
+        30.72
+      ],
+      "mean_cpu_s_per_gib": 29.44,
+      "peak_mib": 30.21,
+      "new_session_ms": 161.46,
+      "idle64_mib": 25.51,
+      "idle64_fds": 150,
+      "recovery_ms": [
+        1541.4,
+        3644.0,
+        7692.1
+      ],
+      "netem_packets": 170585,
+      "netem_drops": 113
+    },
+    {
+      "mode": "bp-wss",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 856.5,
+      "base_mib": 78.85,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        94.95,
+        43.97,
+        155.83
+      ],
+      "median_mbps": 94.95,
+      "cpu_s_per_gib": [
+        11.2,
+        9.92,
+        10.56
+      ],
+      "mean_cpu_s_per_gib": 10.56,
+      "peak_mib": 94.96,
+      "new_session_ms": 81.1,
+      "idle64_mib": 105.83,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3834.8,
+        3835.2,
+        3835.0
+      ],
+      "netem_packets": 201572,
+      "netem_drops": 93
+    },
+    {
+      "mode": "bp-tcp",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 680.2,
+      "base_mib": 66.81,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        52.97,
+        122.83,
+        169.43
+      ],
+      "median_mbps": 122.83,
+      "cpu_s_per_gib": [
+        8.32,
+        7.04,
+        7.04
+      ],
+      "mean_cpu_s_per_gib": 7.467,
+      "peak_mib": 75.36,
+      "new_session_ms": 160.71,
+      "idle64_mib": 79.48,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3639.3,
+        3624.3,
+        3634.6
+      ],
+      "netem_packets": 216347,
+      "netem_drops": 110
+    },
+    {
+      "mode": "tht-h2",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 668.3,
+      "base_mib": 16.55,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.66,
+        6.75,
+        7.2
+      ],
+      "median_mbps": 6.75,
+      "cpu_s_per_gib": [
+        22.08,
+        29.12,
+        26.24
+      ],
+      "mean_cpu_s_per_gib": 25.813,
+      "peak_mib": 27.55,
+      "new_session_ms": 161.9,
+      "idle64_mib": 24.76,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1539.9,
+        3645.0,
+        7697.2
+      ],
+      "netem_packets": 169463,
+      "netem_drops": 108
+    },
+    {
+      "mode": "tht-h2-lean",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 667.7,
+      "base_mib": 16.26,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.94,
+        7.16,
+        6.83
+      ],
+      "median_mbps": 6.94,
+      "cpu_s_per_gib": [
+        11.2,
+        13.44,
+        16.0
+      ],
+      "mean_cpu_s_per_gib": 13.547,
+      "peak_mib": 25.25,
+      "new_session_ms": 161.45,
+      "idle64_mib": 25.25,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1537.9,
+        3642.8,
+        7686.0
+      ],
+      "netem_packets": 170396,
+      "netem_drops": 97
+    },
+    {
+      "mode": "bp-tcpmux",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 644.1,
+      "base_mib": 76.48,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        28.59,
+        38.84,
+        47.07
+      ],
+      "median_mbps": 38.84,
+      "cpu_s_per_gib": [
+        14.72,
+        14.72,
+        14.08
+      ],
+      "mean_cpu_s_per_gib": 14.507,
+      "peak_mib": 86.9,
+      "new_session_ms": 161.56,
+      "idle64_mib": 95.1,
+      "idle64_fds": 162,
+      "recovery_ms": [
+        3626.6,
+        3624.9,
+        3624.3
+      ],
+      "netem_packets": 187873,
+      "netem_drops": 94
+    }
+  ],
+  "restart_retest": [
+    {
+      "mode": "tht-quic",
+      "profile": "clean",
+      "ok": true,
+      "startup_ms": 344.2,
+      "recovery_ms": [
+        28134.8,
+        28139.6,
+        28134.6
+      ],
+      "pause_ms": 700,
+      "budget_s": 65
+    },
+    {
+      "mode": "tht-quic",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 587.6,
+      "recovery_ms": [
+        28378.0,
+        28382.3,
+        28375.5
+      ],
+      "pause_ms": 700,
+      "budget_s": 65,
+      "netem_packets": 350,
+      "netem_drops": 2
+    }
+  ],
+  "parallel_repeat": [
+    {
+      "mode": "bp-quic",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 490.9,
+      "base_mib": 67.48,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        9.54,
+        9.14,
+        11.62
+      ],
+      "median_mbps": 9.54,
+      "cpu_s_per_gib": [
+        136.64,
+        151.36,
+        170.24
+      ],
+      "mean_cpu_s_per_gib": 152.747,
+      "peak_mib": 108.85,
+      "new_session_ms": 81.28,
+      "idle64_mib": 106.74,
+      "idle64_fds": 143,
+      "recovery_ms": [
+        306.8,
+        311.0,
+        310.6
+      ],
+      "netem_packets": 180834,
+      "netem_drops": 81
+    },
+    {
+      "mode": "bp-tcp",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 648.4,
+      "base_mib": 59.01,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        83.15,
+        148.03,
+        141.57
+      ],
+      "median_mbps": 141.57,
+      "cpu_s_per_gib": [
+        7.36,
+        7.36,
+        7.36
+      ],
+      "mean_cpu_s_per_gib": 7.36,
+      "peak_mib": 63.9,
+      "new_session_ms": 160.79,
+      "idle64_mib": 69.57,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3639.5,
+        3636.8,
+        3626.9
+      ],
+      "netem_packets": 210803,
+      "netem_drops": 104
+    },
+    {
+      "mode": "bp-tcpmux",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 649.7,
+      "base_mib": 56.73,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        42.32,
+        34.69,
+        32.52
+      ],
+      "median_mbps": 34.69,
+      "cpu_s_per_gib": [
+        15.04,
+        15.04,
+        16.64
+      ],
+      "mean_cpu_s_per_gib": 15.573,
+      "peak_mib": 67.91,
+      "new_session_ms": 161.18,
+      "idle64_mib": 75.47,
+      "idle64_fds": 162,
+      "recovery_ms": [
+        3629.9,
+        3626.5,
+        3634.3
+      ],
+      "netem_packets": 183885,
+      "netem_drops": 97
+    },
+    {
+      "mode": "bp-wss",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 860.1,
+      "base_mib": 59.32,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        30.14,
+        119.13,
+        63.15
+      ],
+      "median_mbps": 63.15,
+      "cpu_s_per_gib": [
+        10.88,
+        10.56,
+        10.24
+      ],
+      "mean_cpu_s_per_gib": 10.56,
+      "peak_mib": 78.41,
+      "new_session_ms": 81.17,
+      "idle64_mib": 86.31,
+      "idle64_fds": 288,
+      "recovery_ms": [
+        3835.0,
+        3835.4,
+        3837.3
+      ],
+      "netem_packets": 200962,
+      "netem_drops": 94
+    },
+    {
+      "mode": "tht-h2",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 750.7,
+      "base_mib": 16.56,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.58,
+        7.43,
+        6.91
+      ],
+      "median_mbps": 6.91,
+      "cpu_s_per_gib": [
+        32.0,
+        27.52,
+        23.04
+      ],
+      "mean_cpu_s_per_gib": 27.52,
+      "peak_mib": 26.93,
+      "new_session_ms": 161.89,
+      "idle64_mib": 21.31,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1537.3,
+        3642.3,
+        7692.1
+      ],
+      "netem_packets": 170192,
+      "netem_drops": 112
+    },
+    {
+      "mode": "tht-h2-lean",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 668.4,
+      "base_mib": 16.25,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.67,
+        7.91,
+        8.15
+      ],
+      "median_mbps": 7.91,
+      "cpu_s_per_gib": [
+        17.28,
+        20.8,
+        14.72
+      ],
+      "mean_cpu_s_per_gib": 17.6,
+      "peak_mib": 22.11,
+      "new_session_ms": 161.28,
+      "idle64_mib": 22.08,
+      "idle64_fds": 149,
+      "recovery_ms": [
+        1537.9,
+        3643.4,
+        7693.1
+      ],
+      "netem_packets": 172187,
+      "netem_drops": 112
+    },
+    {
+      "mode": "tht-quic",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 672.8,
+      "base_mib": 16.91,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        10.92,
+        9.86,
+        10.19
+      ],
+      "median_mbps": 10.19,
+      "cpu_s_per_gib": [
+        62.4,
+        62.4,
+        57.92
+      ],
+      "mean_cpu_s_per_gib": 60.907,
+      "peak_mib": 94.5,
+      "new_session_ms": 81.1,
+      "idle64_mib": 80.86,
+      "idle64_fds": 151,
+      "recovery_ms": [
+        28431.0,
+        28351.1,
+        28352.4
+      ],
+      "netem_packets": 161765,
+      "netem_drops": 50
+    },
+    {
+      "mode": "tht-wss",
+      "profile": "loss",
+      "ok": true,
+      "startup_ms": 670.0,
+      "base_mib": 16.95,
+      "mib_per_round": 32,
+      "rates_mbps": [
+        6.41,
+        6.9,
+        6.85
+      ],
+      "median_mbps": 6.85,
+      "cpu_s_per_gib": [
+        29.76,
+        26.88,
+        22.4
+      ],
+      "mean_cpu_s_per_gib": 26.347,
+      "peak_mib": 31.84,
+      "new_session_ms": 161.9,
+      "idle64_mib": 28.86,
+      "idle64_fds": 150,
+      "recovery_ms": [
+        1538.1,
+        3642.7,
+        7692.6
+      ],
+      "netem_packets": 169282,
+      "netem_drops": 112
+    }
+  ],
+  "five_minute": [
+    {
+      "mode": "bp-quic",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 503.6,
+      "base_mib": 53.94,
+      "good": 5592,
+      "failures": 0,
+      "max_mib": 76.58,
+      "duration_s": 300.0,
+      "end_mib": 76.34,
+      "netem_packets": 99887,
+      "netem_drops": 85
+    },
+    {
+      "mode": "bp-tcp",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 644.1,
+      "base_mib": 48.11,
+      "good": 6848,
+      "failures": 0,
+      "max_mib": 50.55,
+      "duration_s": 300.1,
+      "end_mib": 50.55,
+      "netem_packets": 130996,
+      "netem_drops": 110
+    },
+    {
+      "mode": "bp-tcpmux",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 663.7,
+      "base_mib": 49.5,
+      "good": 5152,
+      "failures": 0,
+      "max_mib": 59.08,
+      "duration_s": 300.4,
+      "end_mib": 56.57,
+      "netem_packets": 112805,
+      "netem_drops": 97
+    },
+    {
+      "mode": "bp-wss",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 863.8,
+      "base_mib": 56.74,
+      "good": 5680,
+      "failures": 0,
+      "max_mib": 62.89,
+      "duration_s": 300.0,
+      "end_mib": 61.03,
+      "netem_packets": 120742,
+      "netem_drops": 104
+    },
+    {
+      "mode": "tht-h2-lean",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 752.8,
+      "base_mib": 16.25,
+      "good": 4904,
+      "failures": 0,
+      "max_mib": 16.7,
+      "duration_s": 300.2,
+      "end_mib": 16.7,
+      "netem_packets": 75017,
+      "netem_drops": 67
+    },
+    {
+      "mode": "tht-h2",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 751.2,
+      "base_mib": 16.55,
+      "good": 4984,
+      "failures": 0,
+      "max_mib": 17.21,
+      "duration_s": 300.4,
+      "end_mib": 17.15,
+      "netem_packets": 76863,
+      "netem_drops": 67
+    },
+    {
+      "mode": "tht-quic",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 669.1,
+      "base_mib": 16.89,
+      "good": 6072,
+      "failures": 0,
+      "max_mib": 18.74,
+      "duration_s": 300.1,
+      "end_mib": 18.74,
+      "netem_packets": 85885,
+      "netem_drops": 48
+    },
+    {
+      "mode": "tht-wss",
+      "profile": "soak",
+      "ok": true,
+      "startup_ms": 751.0,
+      "base_mib": 16.97,
+      "good": 4888,
+      "failures": 0,
+      "max_mib": 18.67,
+      "duration_s": 300.2,
+      "end_mib": 18.66,
+      "netem_packets": 69942,
+      "netem_drops": 56
+    }
+  ]
+}
