@@ -1,10 +1,47 @@
-# TheHole Tunnel 0.5.0 and BackPack 2.2.0
+# Iran–Türkiye field test · TheHole Tunnel 0.7.0
+
+[نمودار و تفسیر فارسی](https://theholecore.github.io/fa/docs/tunnel/benchmarks) · [Interactive chart](https://theholecore.github.io/docs/tunnel/benchmarks) · [All verified rounds and separate panel probes](benchmarks/v0.7.0.json)
+
+در ۵۴ دور موفق، هر بار ۸ اتصال موازی یک مگابایت دودویی داده فرستادند و پاسخ کامل را تطبیق دادند. بهترین میانه در این آزمون کوتاه مربوط به TCPMUX با سقف ۲ اتصال بود. زمان پردازنده و حافظه به هر دو سمت مربوط‌اند. برای QUIC و TCP سادهٔ بک‌پک نتیجهٔ معتبر به دست نیامد. این آزمایش برای تصمیم‌گیری دربارهٔ پایداری بلندمدت کافی نیست.
+
+## 28 December 2026 · verified echoes
+
+Each of eight clients sent 1 MiB of random data from Iran to an echo service in Türkiye. All eight replies had to match. Rates use **sent** bytes divided by elapsed time through receipt of the complete echo. The 54 successful rounds sent 432 MiB and checked an equal volume of replies. Each host had two cores and about 2 GiB of RAM.
+
+| Engine and transport | Rounds | Median Mbit/s | Range Mbit/s | Peak RSS MiB | Mean CPU s/GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TheHole 0.7 TCPMUX ×2 | 3 | 183.30 | 96.09–225.93 | 28.09 | 35.84 |
+| TheHole 0.7 AUTO | 3 | 131.31 | 87.90–135.15 | 28.21 | 38.40 |
+| TheHole 0.7 WSS ×8 | 6 | 117.04 | 82.01–199.87 | 29.50 | 48.00 |
+| TheHole 0.6 WSS ×8 | 6 | 113.10 | 39.53–217.12 | 35.87 | 62.93 |
+| TheHole 0.7 H2 ×8 | 3 | 111.18 | 90.11–199.64 | 27.27 | 45.23 |
+| TheHole 0.6 H2 ×8 | 3 | 108.49 | 102.45–169.27 | 25.51 | 45.65 |
+| TheHole 0.6 TCPMUX ×8 | 6 | 106.63 | 66.79–134.56 | 27.63 | 47.15 |
+| TheHole 0.7 TCPMUX ×8 | 6 | 103.91 | 47.15–223.58 | 27.66 | 44.37 |
+| BackPack 2.0 WSS | 6 | 86.83 | 79.64–101.89 | 55.41 | 87.04 |
+| TheHole 0.6 TCP | 3 | 83.55 | 63.38–99.66 | 18.64 | 55.89 |
+| TheHole 0.7 TCP | 3 | 76.90 | 65.58–85.76 | 19.22 | 61.01 |
+| BackPack 2.0 TCPMUX | 6 | 28.06 | 18.19–34.62 | 42.28 | 121.17 |
+
+- ×2 and ×8 give the configured pool limit. Unmarked rows used the default. TheHole 0.6.0 and 0.7.0 ran alongside the installed BackPack 2.0.0 in separate trials. The 0.7.0 public executable was rebuilt from the same source with local build paths remapped. The field measurements precede that rebuild.
+- For each round we added the two processes’ individual RSS peaks sampled about every 25 ms. The table shows the largest sum across rounds. The peaks may occur at different times. CPU uses the mean combined process time divided by the sent GiB. Sampling resolution, control overhead and short transfers limit precision.
+- On WSS ×8 the measured CPU time and RSS fell compared with 0.6.0. Plain TCP and TCPMUX ×8 had lower median rates in 0.7.0. There was no matching 0.6.0 ×2 trial. Run order, network load, security settings and pooling differed. Test at peak hours before switching.
+- Neither TheHole version nor BackPack returned a verified QUIC probe on this test port. BackPack TCP timed out and the retry failed to complete within 150 seconds. No rate was assigned. Auto delivered the payload, but the negotiated transport was unrecorded.
+- Restart observations in the JSON time a new echo after relaunch of the test dialer, including remote control overhead. They exclude the 0.5 s pause. Existing stream survival and long-term availability remain unverified.
+
+## Separate Gozar survey
+
+On an idle H2 pair the panel tested eight profiles three times each. Up to eight 256 KiB streams received small acknowledgements per probe. Three failed probes counted as zero for selection. TCPMUX ×2 won with a median of **162.48 Mbit/s**. This workload differs from the full echo test above.
+
+---
+
+## Archive · TheHole Tunnel 0.5.0 and BackPack 2.2.0
 
 [نمودار و تحلیل فارسی](https://theholecore.github.io/fa/docs/tunnel/benchmarks) · [Interactive comparison](https://theholecore.github.io/docs/tunnel/benchmarks) · [Raw observations and executable hashes](benchmarks/v0.5.0.json)
 
 **Scope** — single-host laboratory measurements. No Iran–abroad transit was measured. These results support a limited pilot. Keep a working fallback for WSS and for services that depend on rapid QUIC recovery.
 
-## Simulated latency and loss
+### Simulated latency and loss
 
 | Transport | Mbit/s | Peak RSS (MiB) | CPU (s/GiB) | Recovery (s) | 64 idle (MiB) | New session (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -17,7 +54,7 @@
 | BackPack TCP | 122.83 | 75.36 | 7.47 | 3.63 | 79.48 | 160.71 |
 | BackPack TCPMUX | 38.84 | 86.90 | 14.51 | 3.62 | 95.10 | 161.56 |
 
-## Local loopback
+### Local loopback
 
 | Transport | Mbit/s | Peak RSS (MiB) | CPU (s/GiB) | Recovery (s) | 64 idle (MiB) | New session (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

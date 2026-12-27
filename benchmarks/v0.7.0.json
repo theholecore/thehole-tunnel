@@ -1,0 +1,865 @@
+{
+  "date_tehran": "2026-12-28",
+  "route": "Iran to Türkiye",
+  "versions": {
+    "tht6": "0.6.0",
+    "tht7": "0.7.0",
+    "backpack": "2.0.0"
+  },
+  "concurrent_clients": 8,
+  "payload_mib_per_client": 1,
+  "echo_verified": true,
+  "pool_zero": "default",
+  "summary": {
+    "tht7-tcpmux-2": {
+      "rounds": 3,
+      "median_mbps": 183.3,
+      "min_mbps": 96.09,
+      "max_mbps": 225.93,
+      "sum_peak_rss_mib": 28.09,
+      "mean_cpu_s_per_gib": 35.84
+    },
+    "tht7-auto-0": {
+      "rounds": 3,
+      "median_mbps": 131.31,
+      "min_mbps": 87.9,
+      "max_mbps": 135.15,
+      "sum_peak_rss_mib": 28.21,
+      "mean_cpu_s_per_gib": 38.4
+    },
+    "tht7-wss-8": {
+      "rounds": 6,
+      "median_mbps": 117.04,
+      "min_mbps": 82.01,
+      "max_mbps": 199.87,
+      "sum_peak_rss_mib": 29.5,
+      "mean_cpu_s_per_gib": 48.0
+    },
+    "tht6-wss-8": {
+      "rounds": 6,
+      "median_mbps": 113.1,
+      "min_mbps": 39.53,
+      "max_mbps": 217.12,
+      "sum_peak_rss_mib": 35.87,
+      "mean_cpu_s_per_gib": 62.93
+    },
+    "tht7-h2-8": {
+      "rounds": 3,
+      "median_mbps": 111.18,
+      "min_mbps": 90.11,
+      "max_mbps": 199.64,
+      "sum_peak_rss_mib": 27.27,
+      "mean_cpu_s_per_gib": 45.23
+    },
+    "tht6-h2-8": {
+      "rounds": 3,
+      "median_mbps": 108.49,
+      "min_mbps": 102.45,
+      "max_mbps": 169.27,
+      "sum_peak_rss_mib": 25.51,
+      "mean_cpu_s_per_gib": 45.65
+    },
+    "tht6-tcpmux-8": {
+      "rounds": 6,
+      "median_mbps": 106.63,
+      "min_mbps": 66.79,
+      "max_mbps": 134.56,
+      "sum_peak_rss_mib": 27.63,
+      "mean_cpu_s_per_gib": 47.15
+    },
+    "tht7-tcpmux-8": {
+      "rounds": 6,
+      "median_mbps": 103.91,
+      "min_mbps": 47.15,
+      "max_mbps": 223.58,
+      "sum_peak_rss_mib": 27.66,
+      "mean_cpu_s_per_gib": 44.37
+    },
+    "backpack-wss-0": {
+      "rounds": 6,
+      "median_mbps": 86.83,
+      "min_mbps": 79.64,
+      "max_mbps": 101.89,
+      "sum_peak_rss_mib": 55.41,
+      "mean_cpu_s_per_gib": 87.04
+    },
+    "tht6-tcp-0": {
+      "rounds": 3,
+      "median_mbps": 83.55,
+      "min_mbps": 63.38,
+      "max_mbps": 99.66,
+      "sum_peak_rss_mib": 18.64,
+      "mean_cpu_s_per_gib": 55.89
+    },
+    "tht7-tcp-0": {
+      "rounds": 3,
+      "median_mbps": 76.9,
+      "min_mbps": 65.58,
+      "max_mbps": 85.76,
+      "sum_peak_rss_mib": 19.22,
+      "mean_cpu_s_per_gib": 61.01
+    },
+    "backpack-tcpmux-0": {
+      "rounds": 6,
+      "median_mbps": 28.06,
+      "min_mbps": 18.19,
+      "max_mbps": 34.62,
+      "sum_peak_rss_mib": 42.28,
+      "mean_cpu_s_per_gib": 121.17
+    }
+  },
+  "runs": [
+    {
+      "profile": "backpack-tcpmux-0",
+      "rounds": [
+        {
+          "mbps": 26.23,
+          "ingress": {
+            "cpu_seconds": 0.4,
+            "peak_mib": 21.24
+          },
+          "exit": {
+            "cpu_seconds": 0.57,
+            "peak_mib": 19.77
+          }
+        },
+        {
+          "mbps": 25.44,
+          "ingress": {
+            "cpu_seconds": 0.41,
+            "peak_mib": 21.48
+          },
+          "exit": {
+            "cpu_seconds": 0.5,
+            "peak_mib": 20.02
+          }
+        },
+        {
+          "mbps": 18.19,
+          "ingress": {
+            "cpu_seconds": 0.45,
+            "peak_mib": 21.97
+          },
+          "exit": {
+            "cpu_seconds": 0.56,
+            "peak_mib": 20.31
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.517
+    },
+    {
+      "profile": "backpack-wss-0",
+      "rounds": [
+        {
+          "mbps": 83.17,
+          "ingress": {
+            "cpu_seconds": 0.33,
+            "peak_mib": 24.24
+          },
+          "exit": {
+            "cpu_seconds": 0.48,
+            "peak_mib": 24.9
+          }
+        },
+        {
+          "mbps": 90.37,
+          "ingress": {
+            "cpu_seconds": 0.3,
+            "peak_mib": 25.24
+          },
+          "exit": {
+            "cpu_seconds": 0.39,
+            "peak_mib": 25.95
+          }
+        },
+        {
+          "mbps": 83.28,
+          "ingress": {
+            "cpu_seconds": 0.3,
+            "peak_mib": 27.21
+          },
+          "exit": {
+            "cpu_seconds": 0.45,
+            "peak_mib": 28.2
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.452
+    },
+    {
+      "profile": "tht6-tcp-0",
+      "rounds": [
+        {
+          "mbps": 63.38,
+          "ingress": {
+            "cpu_seconds": 0.2,
+            "peak_mib": 9.29
+          },
+          "exit": {
+            "cpu_seconds": 0.28,
+            "peak_mib": 8.92
+          }
+        },
+        {
+          "mbps": 99.66,
+          "ingress": {
+            "cpu_seconds": 0.2,
+            "peak_mib": 9.55
+          },
+          "exit": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 8.91
+          }
+        },
+        {
+          "mbps": 83.55,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 9.41
+          },
+          "exit": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 9.23
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.177
+    },
+    {
+      "profile": "tht6-tcpmux-8",
+      "rounds": [
+        {
+          "mbps": 66.79,
+          "ingress": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 13.31
+          },
+          "exit": {
+            "cpu_seconds": 0.35,
+            "peak_mib": 13.17
+          }
+        },
+        {
+          "mbps": 80.88,
+          "ingress": {
+            "cpu_seconds": 0.16,
+            "peak_mib": 13.89
+          },
+          "exit": {
+            "cpu_seconds": 0.3,
+            "peak_mib": 11.28
+          }
+        },
+        {
+          "mbps": 127.6,
+          "ingress": {
+            "cpu_seconds": 0.12,
+            "peak_mib": 12.88
+          },
+          "exit": {
+            "cpu_seconds": 0.16,
+            "peak_mib": 13.03
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.377
+    },
+    {
+      "profile": "tht6-wss-8",
+      "rounds": [
+        {
+          "mbps": 83.85,
+          "ingress": {
+            "cpu_seconds": 0.21,
+            "peak_mib": 14.51
+          },
+          "exit": {
+            "cpu_seconds": 0.36,
+            "peak_mib": 15.68
+          }
+        },
+        {
+          "mbps": 39.53,
+          "ingress": {
+            "cpu_seconds": 0.2,
+            "peak_mib": 16.14
+          },
+          "exit": {
+            "cpu_seconds": 0.51,
+            "peak_mib": 16.47
+          }
+        },
+        {
+          "mbps": 194.83,
+          "ingress": {
+            "cpu_seconds": 0.15,
+            "peak_mib": 18.12
+          },
+          "exit": {
+            "cpu_seconds": 0.23,
+            "peak_mib": 16.18
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.431
+    },
+    {
+      "profile": "tht7-h2-8",
+      "rounds": [
+        {
+          "mbps": 90.11,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 13.4
+          },
+          "exit": {
+            "cpu_seconds": 0.25,
+            "peak_mib": 13.68
+          }
+        },
+        {
+          "mbps": 111.18,
+          "ingress": {
+            "cpu_seconds": 0.21,
+            "peak_mib": 13.59
+          },
+          "exit": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 13.68
+          }
+        },
+        {
+          "mbps": 199.64,
+          "ingress": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 13.43
+          },
+          "exit": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 11.92
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.295
+    },
+    {
+      "profile": "tht7-tcp-0",
+      "rounds": [
+        {
+          "mbps": 65.58,
+          "ingress": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 8.81
+          },
+          "exit": {
+            "cpu_seconds": 0.36,
+            "peak_mib": 9.66
+          }
+        },
+        {
+          "mbps": 85.76,
+          "ingress": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 9.37
+          },
+          "exit": {
+            "cpu_seconds": 0.24,
+            "peak_mib": 9.85
+          }
+        },
+        {
+          "mbps": 76.9,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 9.43
+          },
+          "exit": {
+            "cpu_seconds": 0.24,
+            "peak_mib": 9.5
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.424
+    },
+    {
+      "profile": "tht7-tcpmux-8",
+      "rounds": [
+        {
+          "mbps": 84.35,
+          "ingress": {
+            "cpu_seconds": 0.17,
+            "peak_mib": 13.71
+          },
+          "exit": {
+            "cpu_seconds": 0.23,
+            "peak_mib": 12.91
+          }
+        },
+        {
+          "mbps": 47.15,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 13.12
+          },
+          "exit": {
+            "cpu_seconds": 0.28,
+            "peak_mib": 11.52
+          }
+        },
+        {
+          "mbps": 172.6,
+          "ingress": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 13.12
+          },
+          "exit": {
+            "cpu_seconds": 0.14,
+            "peak_mib": 10.56
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.425
+    },
+    {
+      "profile": "tht7-wss-8",
+      "rounds": [
+        {
+          "mbps": 82.01,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 14.55
+          },
+          "exit": {
+            "cpu_seconds": 0.26,
+            "peak_mib": 14.38
+          }
+        },
+        {
+          "mbps": 82.78,
+          "ingress": {
+            "cpu_seconds": 0.26,
+            "peak_mib": 15.24
+          },
+          "exit": {
+            "cpu_seconds": 0.25,
+            "peak_mib": 13.98
+          }
+        },
+        {
+          "mbps": 159.63,
+          "ingress": {
+            "cpu_seconds": 0.14,
+            "peak_mib": 15.24
+          },
+          "exit": {
+            "cpu_seconds": 0.14,
+            "peak_mib": 14.26
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.286
+    },
+    {
+      "profile": "backpack-tcpmux-0",
+      "rounds": [
+        {
+          "mbps": 34.62,
+          "ingress": {
+            "cpu_seconds": 0.41,
+            "peak_mib": 19.88
+          },
+          "exit": {
+            "cpu_seconds": 0.51,
+            "peak_mib": 19.47
+          }
+        },
+        {
+          "mbps": 33.48,
+          "ingress": {
+            "cpu_seconds": 0.4,
+            "peak_mib": 19.88
+          },
+          "exit": {
+            "cpu_seconds": 0.52,
+            "peak_mib": 20.49
+          }
+        },
+        {
+          "mbps": 29.9,
+          "ingress": {
+            "cpu_seconds": 0.42,
+            "peak_mib": 20.39
+          },
+          "exit": {
+            "cpu_seconds": 0.53,
+            "peak_mib": 20.49
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.385
+    },
+    {
+      "profile": "backpack-wss-0",
+      "rounds": [
+        {
+          "mbps": 79.64,
+          "ingress": {
+            "cpu_seconds": 0.31,
+            "peak_mib": 23.97
+          },
+          "exit": {
+            "cpu_seconds": 0.36,
+            "peak_mib": 24.54
+          }
+        },
+        {
+          "mbps": 101.89,
+          "ingress": {
+            "cpu_seconds": 0.31,
+            "peak_mib": 25.37
+          },
+          "exit": {
+            "cpu_seconds": 0.31,
+            "peak_mib": 25.75
+          }
+        },
+        {
+          "mbps": 92.73,
+          "ingress": {
+            "cpu_seconds": 0.28,
+            "peak_mib": 27.34
+          },
+          "exit": {
+            "cpu_seconds": 0.26,
+            "peak_mib": 27.95
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.426
+    },
+    {
+      "profile": "tht6-h2-8",
+      "rounds": [
+        {
+          "mbps": 102.45,
+          "ingress": {
+            "cpu_seconds": 0.17,
+            "peak_mib": 13.56
+          },
+          "exit": {
+            "cpu_seconds": 0.25,
+            "peak_mib": 11.95
+          }
+        },
+        {
+          "mbps": 108.49,
+          "ingress": {
+            "cpu_seconds": 0.17,
+            "peak_mib": 13.94
+          },
+          "exit": {
+            "cpu_seconds": 0.25,
+            "peak_mib": 11.23
+          }
+        },
+        {
+          "mbps": 169.27,
+          "ingress": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 13.94
+          },
+          "exit": {
+            "cpu_seconds": 0.12,
+            "peak_mib": 11.38
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.391
+    },
+    {
+      "profile": "tht6-tcpmux-8",
+      "rounds": [
+        {
+          "mbps": 96.19,
+          "ingress": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 13.36
+          },
+          "exit": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 14.27
+          }
+        },
+        {
+          "mbps": 117.07,
+          "ingress": {
+            "cpu_seconds": 0.15,
+            "peak_mib": 13.24
+          },
+          "exit": {
+            "cpu_seconds": 0.16,
+            "peak_mib": 12.14
+          }
+        },
+        {
+          "mbps": 134.56,
+          "ingress": {
+            "cpu_seconds": 0.12,
+            "peak_mib": 13.32
+          },
+          "exit": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 12.14
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.232
+    },
+    {
+      "profile": "tht6-wss-8",
+      "rounds": [
+        {
+          "mbps": 110.08,
+          "ingress": {
+            "cpu_seconds": 0.24,
+            "peak_mib": 15.17
+          },
+          "exit": {
+            "cpu_seconds": 0.24,
+            "peak_mib": 15.99
+          }
+        },
+        {
+          "mbps": 116.12,
+          "ingress": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 18.39
+          },
+          "exit": {
+            "cpu_seconds": 0.23,
+            "peak_mib": 16.71
+          }
+        },
+        {
+          "mbps": 217.12,
+          "ingress": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 18.65
+          },
+          "exit": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 17.22
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.367
+    },
+    {
+      "profile": "tht7-auto-0",
+      "rounds": [
+        {
+          "mbps": 87.9,
+          "ingress": {
+            "cpu_seconds": 0.17,
+            "peak_mib": 14.52
+          },
+          "exit": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 13.69
+          }
+        },
+        {
+          "mbps": 135.15,
+          "ingress": {
+            "cpu_seconds": 0.13,
+            "peak_mib": 14.77
+          },
+          "exit": {
+            "cpu_seconds": 0.14,
+            "peak_mib": 12.05
+          }
+        },
+        {
+          "mbps": 131.31,
+          "ingress": {
+            "cpu_seconds": 0.13,
+            "peak_mib": 15.8
+          },
+          "exit": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 11.96
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 1.757
+    },
+    {
+      "profile": "tht7-tcpmux-2",
+      "rounds": [
+        {
+          "mbps": 96.09,
+          "ingress": {
+            "cpu_seconds": 0.15,
+            "peak_mib": 14.18
+          },
+          "exit": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 13.89
+          }
+        },
+        {
+          "mbps": 183.3,
+          "ingress": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 14.25
+          },
+          "exit": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 13.84
+          }
+        },
+        {
+          "mbps": 225.93,
+          "ingress": {
+            "cpu_seconds": 0.14,
+            "peak_mib": 14.22
+          },
+          "exit": {
+            "cpu_seconds": 0.15,
+            "peak_mib": 12.02
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.341
+    },
+    {
+      "profile": "tht7-tcpmux-8",
+      "rounds": [
+        {
+          "mbps": 105.67,
+          "ingress": {
+            "cpu_seconds": 0.16,
+            "peak_mib": 13.7
+          },
+          "exit": {
+            "cpu_seconds": 0.21,
+            "peak_mib": 13.96
+          }
+        },
+        {
+          "mbps": 102.14,
+          "ingress": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 13.21
+          },
+          "exit": {
+            "cpu_seconds": 0.18,
+            "peak_mib": 12.56
+          }
+        },
+        {
+          "mbps": 223.58,
+          "ingress": {
+            "cpu_seconds": 0.1,
+            "peak_mib": 13.21
+          },
+          "exit": {
+            "cpu_seconds": 0.12,
+            "peak_mib": 12.05
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.244
+    },
+    {
+      "profile": "tht7-wss-8",
+      "rounds": [
+        {
+          "mbps": 107.84,
+          "ingress": {
+            "cpu_seconds": 0.22,
+            "peak_mib": 14.52
+          },
+          "exit": {
+            "cpu_seconds": 0.21,
+            "peak_mib": 12.78
+          }
+        },
+        {
+          "mbps": 126.24,
+          "ingress": {
+            "cpu_seconds": 0.16,
+            "peak_mib": 14.78
+          },
+          "exit": {
+            "cpu_seconds": 0.19,
+            "peak_mib": 12.47
+          }
+        },
+        {
+          "mbps": 199.87,
+          "ingress": {
+            "cpu_seconds": 0.11,
+            "peak_mib": 14.78
+          },
+          "exit": {
+            "cpu_seconds": 0.12,
+            "peak_mib": 12.5
+          }
+        }
+      ],
+      "reconnect_observed_seconds": 0.31
+    }
+  ],
+  "unmeasured": [
+    "QUIC for both TheHole versions and BackPack",
+    "BackPack TCP"
+  ],
+  "separate_gozar_survey": {
+    "rate_kbps": {
+      "tcp-2": [
+        17918,
+        0,
+        19309
+      ],
+      "tcpmux-2": [
+        46709,
+        162480,
+        200562
+      ],
+      "h2-2": [
+        52757,
+        152621,
+        176092
+      ],
+      "wss-2": [
+        47279,
+        149383,
+        165146
+      ],
+      "tcp-8": [
+        33944,
+        54861,
+        54751
+      ],
+      "tcpmux-8": [
+        45435,
+        55606,
+        140918
+      ],
+      "h2-8": [
+        0,
+        0,
+        175158
+      ],
+      "wss-8": [
+        57070,
+        60412,
+        183307
+      ]
+    },
+    "failed_sample_value": 0,
+    "selected": "tcpmux-2"
+  }
+}

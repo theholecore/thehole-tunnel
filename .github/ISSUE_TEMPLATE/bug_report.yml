@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: Versions and platform / نسخه‌ها و سیستم‌عامل
-      placeholder: TheHole 0.5.0, Linux x86_64, systemd, BackPack version if applicable
+      placeholder: TheHole 0.7.0, Linux x86_64, systemd, BackPack version if applicable
     validations:
       required: true
   - type: dropdown
@@ -23,7 +23,8 @@ body:
         - Native pairing or forwarding
         - BackPack link handoff
         - Port migration
-        - Gozar enrollment
+        - Gozar enrollment or monitoring
+        - Staged upgrade or rollback
         - Performance or recovery
         - Documentation
     validations:

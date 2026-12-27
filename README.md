@@ -1,8 +1,8 @@
 # TheHole Tunnel
 
-Linux x86_64 · Rust · H2, QUIC, WSS · TCP and UDP port forwarding · Gozar integration
+Linux x86_64 · [v0.7.0](https://github.com/theholecore/thehole-tunnel/releases/tag/v0.7.0) · Rust · TCP, TCPMUX, H2, QUIC, WSS · TCP and UDP port forwarding · Gozar integration
 
-[راهنمای فارسی](https://theholecore.github.io/fa/docs/tunnel/quick-start) · [English docs](https://theholecore.github.io/docs/tunnel/quick-start) · [Releases](https://github.com/theholecore/thehole-tunnel/releases) · [Lab results](BENCHMARKS.md)
+[راهنمای فارسی](https://theholecore.github.io/fa/docs/tunnel/quick-start) · [English docs](https://theholecore.github.io/docs/tunnel/quick-start) · [Releases](https://github.com/theholecore/thehole-tunnel/releases) · [Field results](BENCHMARKS.md)
 
 ## نصب روی هر دو سرور
 
@@ -20,9 +20,21 @@ curl -fsSL https://raw.githubusercontent.com/theholecore/thehole-tunnel/main/ins
 
 ۴. وضعیت را با `sudo tht status` ببینید. تانل مدیریت‌شده پس از تأیید هر دو نود در فهرست تانل‌های گذر قرار می‌گیرد. برای انتقال تانل مستقل قدیمی به گذر بعد از اتصال هر دو نود روی هر سمت `sudo tht adopt NAME` بزنید. انتقال اجرای مستقل را متوقف می‌کند.
 
-پورت پیش‌فرض لینک ۷۴۴۳ است. TCP برای راه‌اندازی لازم است. در حالت خودکار و QUIC دسترسی UDP هم لازم است. فقط دسترسی موردنیاز همتا را مجاز کنید.
+پورت پیش‌فرض لینک ۷۴۴۳ است. TCP برای راه‌اندازی لازم است. برای انتقال TCP، TCPMUX، H2 و WSS این پورت TCP را باز نگه دارید. در حالت خودکار و QUIC دسترسی UDP هم لازم است. فقط دسترسی موردنیاز همتا را مجاز کنید.
 
 [راهنمای کامل گذر و رفع مشکل](https://theholecore.github.io/fa/docs/tunnel/gozar) · [راهنمای مهاجرت و بازگشت](https://theholecore.github.io/fa/docs/tunnel/backpack)
+
+## انتخاب روش و ارتقا به ۰٫۷
+
+برای سرویس TCP روی یک پورت آزاد، دستور زیر را به‌جای `sudo tht create` روی شنونده اجرا کنید. آدرس نمونه را با نشانی قابل دسترس سرور اول عوض کنید. سمت دوم همان `sudo tht addtunnel` را اجرا می‌کند.
+
+```bash
+sudo tht create --name iran --endpoint 192.0.2.10:7443 --transport tcpmux --pool 2 --map 8080:9000
+```
+
+در TCPMUX چند جریان از اتصال‌های مشترک استفاده می‌کنند. برای UDP از Auto، QUIC یا H2 و WSS با تنظیم پیش‌فرض استفاده کنید. در نسخهٔ سازگار گذر می‌توانید سرعت، تأخیر، حافظه و CPU را ببینید و روی یک تانل آزمایشی بدون کاربر، روش‌های مختلف را بسنجید. آزمون انتخاب خودکار ممکن است مسیر را تا هشت دقیقه قطع و وصل کند.
+
+برای ارتقا از ۰٫۵، از تنظیمات هر دو نود نسخهٔ پشتیبان بگیرید. در زمان نگهداری، نصاب عادی را روی هر دو طرف اجرا و سرویس‌های مرتبط را دوباره راه‌اندازی کنید. با `tht --version` نسخه را بررسی کنید. قابلیت آماده‌سازی نسخه با `--stage` مخصوص کنترلر ۰٫۶ روی systemd است. [راهنمای ارتقا و بازگشت](https://theholecore.github.io/fa/docs/tunnel/gozar)
 
 ## BackPack
 
@@ -40,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/theholecore/thehole-tunnel/main/ins
 
 برای نگاشت‌های محلی TCP و UDP تا ۳۲ مورد، ابتدا روی پورت آزاد آزمایش کنید. هر پروتکل جداگانه شمرده می‌شود. در تست محلی لینک BackPack نسخهٔ ۲، موتور رسمی BackPack در هر دو سمت اجرا شد. مهاجرت مستقیم و معکوس هم با یک جفت تازهٔ TheHole برای TCP و UDP تأیید شد.
 
-در [آزمایش مقایسه‌ای](https://theholecore.github.io/fa/docs/tunnel/benchmarks) مصرف حافظهٔ TheHole در انتقال داده کمتر بود. با تأخیر و افت شبیه‌سازی‌شده، BackPack روی WSS سرعت بیشتری داشت و پس از قطع اجباری در QUIC سریع‌تر برگشت. آزمایش محلی بود و سرعت مسیر ایران و خارج را تعیین نمی‌کند.
+در [آزمون ایران و ترکیه](BENCHMARKS.md) میانهٔ سرعت TCPMUX با سقف ۲ اتصال در سه دور ۱۸۳٫۳۰ مگابیت‌برثانیه بود. بازهٔ ۹۶٫۰۹ تا ۲۲۵٫۹۳ نشان می‌دهد نتیجه به شرایط مسیر حساس است. QUIC در این آزمایش پاسخ معتبر نداد. برای جایگزینی کامل، رفتار مسیر در ساعات شلوغ و بازیابی پس از قطعی را هم بسنجید و راه بازگشت را حفظ کنید.
 
 ## Quick start
 
@@ -51,11 +63,17 @@ Run the installer on both Linux x86_64 hosts. Use `sudo tht` for the Persian men
 - Check `sudo tht status`. With systemd, the installer provides automatic startup. Without systemd, keep the foreground processes running.
 - Use `sudo tht addtunnel --inspect` to preview a BackPack setup link. Direct application uses the installed BackPack engine. To switch both hosts to TheHole, use `sudo tht addtunnel --migrate` on the new listener and pair the other side using the new TheHole link.
 
+## Transport and upgrades
+
+For a TCP-only service, use the `--transport tcpmux --pool 2` example above with your listener address. TCP uses a separate TLS connection per stream. TCPMUX shares connections. For UDP mappings keep `auto`, QUIC, H2 or WSS at their default pool settings. See [transport selection](https://theholecore.github.io/docs/tunnel/quick-start) for limits.
+
+Back up both nodes before upgrading from 0.5. Run the normal installer on both hosts during a maintenance window, restart the affected services and verify `tht --version` on each. Staging requires an existing 0.6 controller with systemd. The optional Gozar features require a compatible panel, distributed separately. Test automatic selection only on an idle, dedicated pair because it can interrupt traffic.
+
 ## Compatibility and measurements
 
-Direct link handoff runs BackPack on both ends. Native migration creates a new pair with up to 32 individual local TCP or UDP mappings. Treat a full replacement as unverified. In our single-host lab, TheHole used less memory in paired bulk tests. BackPack delivered higher WSS throughput under impairment and recovered faster after a forced QUIC dialer restart. No live Iran–abroad throughput was measured.
+Direct link handoff runs BackPack on both ends. Native migration creates a new pair with up to 32 individual local TCP or UDP mappings. In a short Iran–Türkiye test, TheHole 0.7 TCPMUX with a pool limit of two ranged from 96.09 to 225.93 Mbit/s across three verified rounds. QUIC produced no verified response on that route. Keep a fallback while you validate your own traffic and recovery needs.
 
-[BackPack migration](https://theholecore.github.io/docs/tunnel/backpack) · [Gozar enrollment](https://theholecore.github.io/docs/tunnel/gozar) · [Interactive comparison](https://theholecore.github.io/docs/tunnel/benchmarks) · [Raw results](benchmarks/v0.5.0.json)
+[BackPack migration](https://theholecore.github.io/docs/tunnel/backpack) · [Gozar enrollment](https://theholecore.github.io/docs/tunnel/gozar) · [Interactive comparison](https://theholecore.github.io/docs/tunnel/benchmarks) · [Field data](benchmarks/v0.7.0.json)
 
 ## Reporting problems
 
