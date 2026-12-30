@@ -1,0 +1,537 @@
+diff --git a/crates/didvan-server/src/auth/mod.rs b/crates/didvan-server/src/auth/mod.rs
+--- a/crates/didvan-server/src/auth/mod.rs
++++ b/crates/didvan-server/src/auth/mod.rs
+@@ -285,7 +285,7 @@
+         if ctx.edge.is_some()
+             && !matches!(
+                 route,
+-                "agent/tunnels" | "agent/sync" | "agent/heartbeat" | "agent/traffic/snapshot"
++                "agent/tunnels" | "agent/tunnels/enroll" | "agent/sync" | "agent/heartbeat" | "agent/traffic/snapshot"
+             )
+         {
+             return Err(ApiError::Forbidden(
+diff --git a/crates/didvan-server/src/routes/mod.rs b/crates/didvan-server/src/routes/mod.rs
+--- a/crates/didvan-server/src/routes/mod.rs
++++ b/crates/didvan-server/src/routes/mod.rs
+@@ -14,6 +14,7 @@
+ pub mod zurvan;
+ mod workers;
+ mod tunnels;
++mod tunnel_enroll;
+ 
+ use axum::Router;
+ use axum::routing::{delete, get, post, put};
+@@ -206,6 +207,7 @@
+             post(system::rotate_node_agent_key),
+         )
+         .route("/agent/tunnels", post(tunnels::sync))
++        .route("/agent/tunnels/enroll", post(tunnel_enroll::enroll))
+         .route("/tunnels", get(tunnels::list).put(tunnels::save))
+         .route("/tunnels/metrics", get(tunnels::metrics))
+         .route("/tunnels/{id}/actions", post(tunnels::action))
+diff --git a/crates/didvan-server/src/routes/tunnels.rs b/crates/didvan-server/src/routes/tunnels.rs
+--- a/crates/didvan-server/src/routes/tunnels.rs
++++ b/crates/didvan-server/src/routes/tunnels.rs
+@@ -18,7 +18,7 @@
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+-struct Mapping {
++pub(super) struct Mapping {
+     listen: u16,
+     target: u16,
+     udp: bool,
+@@ -44,23 +44,23 @@
+ #[serde(deny_unknown_fields)]
+ pub struct Tunnel {
+     #[serde(default)]
+-    id: Uuid,
+-    #[serde(default)]
+-    revision: Uuid,
+-    name: String,
+-    ingress: Uuid,
+-    exit: Uuid,
+-    enabled: bool,
+-    reverse: bool,
+-    transport: String,
+-    endpoints: Vec<SocketAddr>,
+-    maps: Vec<Mapping>,
+-    #[serde(default)]
+-    group: String,
+-    #[serde(default)]
+-    priority: u8,
+-    #[serde(default)]
+-    compact: bool,
++    pub(super) id: Uuid,
++    #[serde(default)]
++    pub(super) revision: Uuid,
++    pub(super) name: String,
++    pub(super) ingress: Uuid,
++    pub(super) exit: Uuid,
++    pub(super) enabled: bool,
++    pub(super) reverse: bool,
++    pub(super) transport: String,
++    pub(super) endpoints: Vec<SocketAddr>,
++    pub(super) maps: Vec<Mapping>,
++    #[serde(default)]
++    pub(super) group: String,
++    #[serde(default)]
++    pub(super) priority: u8,
++    #[serde(default)]
++    pub(super) compact: bool,
+ }
+ impl Tunnel {
+     fn ports(&self) -> Vec<(Uuid, u16, bool)> {
+@@ -83,7 +83,7 @@
+         }
+         ports
+     }
+-    fn validate(&self) -> Result<(), ApiError> {
++    pub(super) fn validate(&self) -> Result<(), ApiError> {
+         let bad = || ApiError::BadRequest("invalid tunnel, endpoints or port mappings".into());
+         let Some(first) = self.endpoints.first() else {
+             return Err(bad());
+@@ -121,7 +121,7 @@
+         Ok(())
+     }
+ }
+-async fn load(state: &AppState, node: Option<Uuid>) -> Result<Vec<Tunnel>, ApiError> {
++pub(super) async fn load(state: &AppState, node: Option<Uuid>) -> Result<Vec<Tunnel>, ApiError> {
+     let rows: Vec<String> = sqlx::query_scalar(
+         "SELECT doc FROM tunnels WHERE ?1 IS NULL OR ingress=?1 OR exit_node=?1 ORDER BY rowid",
+     )
+@@ -135,7 +135,7 @@
+         })
+         .collect()
+ }
+-async fn audit(
++pub(super) async fn audit(
+     state: &AppState,
+     auth: &AuthContext,
+     action: &str,
+@@ -155,25 +155,12 @@
+         .await?;
+     Ok(())
+ }
+-pub async fn save(
+-    State(state): State<AppState>,
+-    auth: AuthContext,
+-    Json(mut t): Json<Tunnel>,
+-) -> Result<Json<Tunnel>, ApiError> {
+-    auth.require_role(AdminRole::SuperAdmin)?;
+-    t.validate()?;
+-    let _guard = state.config_lock.lock().await;
++pub(super) async fn validate_slots(
++    state: &AppState,
++    t: &Tunnel,
++    rows: &[Tunnel],
++) -> Result<(), ApiError> {
+     let nodes = state.db.list_nodes().await?;
+-    let rows = load(&state, None).await?;
+-    if !t.id.is_nil()
+-        && !rows
+-            .iter()
+-            .any(|a| a.id == t.id && a.revision == t.revision)
+-    {
+-        return Err(ApiError::Conflict(
+-            "tunnel changed, refresh before saving".into(),
+-        ));
+-    }
+     for id in [t.ingress, t.exit] {
+         if !nodes.iter().any(|n| !n.is_local && n.id == id) {
+             return Err(ApiError::BadRequest("select two remote nodes".into()));
+@@ -214,6 +201,27 @@
+             }
+         }
+     }
++    Ok(())
++}
++pub async fn save(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Json(mut t): Json<Tunnel>,
++) -> Result<Json<Tunnel>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    t.validate()?;
++    let _guard = state.config_lock.lock().await;
++    let rows = load(&state, None).await?;
++    if !t.id.is_nil()
++        && !rows
++            .iter()
++            .any(|a| a.id == t.id && a.revision == t.revision)
++    {
++        return Err(ApiError::Conflict(
++            "tunnel changed, refresh before saving".into(),
++        ));
++    }
++    validate_slots(&state, &t, &rows).await?;
+     if t.id.is_nil() {
+         t.id = Uuid::new_v4();
+     }
+@@ -276,6 +284,12 @@
+             json!({"node":node_id,"protocol":protocol,"online":Utc::now().timestamp()-seen<20,"reports":reports})
+         })
+         .collect();
++    let cli: Vec<String> = sqlx::query_scalar(
++        "SELECT id FROM tunnel_cli_history WHERE id IN (SELECT id FROM tunnels)",
++    )
++    .fetch_all(state.db.pool())
++    .await
++    .map_err(DbError::from)?;
+     let readings: HashMap<_, _> = checks(&state, None)
+         .await?
+         .into_iter()
+@@ -285,7 +299,7 @@
+         })
+         .collect();
+     Ok(Json(
+-        json!({"peers":peers,"tunnels":load(&state,None).await?,"checks":readings,"now":Utc::now().timestamp()}),
++        json!({"peers":peers,"cli":cli,"tunnels":load(&state,None).await?,"checks":readings,"now":Utc::now().timestamp()}),
+     ))
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+diff --git a/web/src/pages/TunnelsPage.tsx b/web/src/pages/TunnelsPage.tsx
+--- a/web/src/pages/TunnelsPage.tsx
++++ b/web/src/pages/TunnelsPage.tsx
+@@ -73,6 +73,7 @@
+   fds?: number;
+ };
+ type Fleet = {
++  cli?: string[];
+   tunnels: Tunnel[];
+   now: number;
+   checks: Record<
+@@ -155,6 +156,9 @@
+   const remote = (nodes.data ?? []).filter((n) => !n.is_local);
+   const names = (id: string) => remote.find((n) => n.id === id)?.name ?? id;
+   const [draft, setDraft] = useState<Tunnel | null>(null);
++  const [install, setInstall] = useState(false);
++  const panelURL = (location.origin + getBasePath()).replaceAll("'", "%27");
++  const installer = "curl -fsSL '" + panelURL + "/tht-install.sh' | sudo bash";
+   const [setup, setSetup] = useState<Tunnel | null>(null);
+   const [inspect, setInspect] = useState<string | null>(null);
+   const [scope, setScope] = useState("all");
+@@ -352,10 +356,16 @@
+             )}
+           </p>
+         </div>
+-        <Button onClick={create} disabled={remote.length < 2}>
+-          <Plus size={16} />
+-          {bi("تانل جدید", "New Tunnel")}
+-        </Button>
++        <div className="flex flex-wrap gap-2">
++          <Button variant="ghost" onClick={() => setInstall(true)}>
++            <Terminal size={16} />
++            {bi("نصب و اتصال CLI", "Install & Connect CLI")}
++          </Button>
++          <Button onClick={create} disabled={remote.length < 2}>
++            <Plus size={16} />
++            {bi("تانل جدید", "New Tunnel")}
++          </Button>
++        </div>
+       </div>
+       <InlineAlert
+         message={
+@@ -456,6 +466,9 @@
+                         }
+                       />
+                       <strong className="break-all">{t.name}</strong>
++                      {t.id && fleet.data?.cli?.includes(t.id) && (
++                        <Badge tone="blue">CLI</Badge>
++                      )}
+                     </div>
+                     <div className="text-xs text-[#FDFDFD]/70">
+                       {t.reverse
+@@ -813,6 +826,43 @@
+             />
+           </div>
+         )}
++      </EditorDrawer>
++      <EditorDrawer
++        open={install}
++        title={bi("نصب و اتصال CLI", "Install & Connect CLI")}
++        onClose={() => setInstall(false)}
++      >
++        <div className="space-y-5 text-sm leading-6">
++          <p>
++            {bi(
++              "هر دو سرور را در بخش نودها ثبت کنید. دستور زیر را روی هر سرور اجرا کنید و کلید همان نود را در ورودی مخفی وارد کنید. برای هر نود یک عامل کافی است.",
++              "Register Both Servers In Nodes. Run This Command On Each Server And Paste Its Own Node Key At The Hidden Prompt. Use One Agent Per Node.",
++            )}
++          </p>
++          <CopyableField
++            label={bi("نصب و اتصال به همین پنل", "Install And Connect To This Panel")}
++            value={installer + " -s -- panel --url '" + panelURL + "'"}
++          />
++          <CopyableField
++            label={bi("نصب مستقل", "Standalone Installation")}
++            value={installer}
++          />
++          <CopyableField
++            label={bi("ساخت لینک روی سرور اول", "Create Link On First Server")}
++            value="sudo tht create"
++          />
++          <CopyableField
++            label={bi("ورود لینک روی سرور دوم", "Join On Second Server")}
++            value="sudo tht addtunnel"
++          />
++          <p>
++            {bi(
++              "بعد از تأیید هر دو نود، تانل خودکار به همین فهرست اضافه می‌شود. از اینجا می‌توانید آن را ویرایش یا متوقف کنید. برای انتقال نگاشت‌های BackPack ابتدا روی سمت شنونده دستور زیر را اجرا کنید. لینک تازه را در سمت دوم وارد کنید.",
++              "Once Both Nodes Confirm, The Tunnel Appears Here For Editing And Control. To Migrate BackPack Ports, Run This On The Listening Server And Use The New Link On The Second Server.",
++            )}
++          </p>
++          <CopyableField label={bi("انتقال پورت‌ها", "Migrate Ports")} value="sudo tht addtunnel --migrate" />
++        </div>
+       </EditorDrawer>
+       <EditorDrawer
+         open={!!setup}
+diff --git a/crates/didvan-db/migrations/0028_tunnel_cli.sql b/crates/didvan-db/migrations/0028_tunnel_cli.sql
+new file mode 100644
+--- /dev/null
++++ b/crates/didvan-db/migrations/0028_tunnel_cli.sql
+@@ -0,0 +1,15 @@
++CREATE TABLE tunnel_proposals (
++    id TEXT PRIMARY KEY NOT NULL,
++    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
++    ingress INTEGER NOT NULL,
++    name TEXT NOT NULL,
++    doc TEXT NOT NULL,
++    created INTEGER NOT NULL
++);
++CREATE INDEX tunnel_proposals_node ON tunnel_proposals(node_id);
++CREATE TABLE tunnel_cli_history (
++    id TEXT PRIMARY KEY NOT NULL,
++    ingress TEXT NOT NULL,
++    exit_node TEXT NOT NULL,
++    created INTEGER NOT NULL
++);
+diff --git a/crates/didvan-server/src/routes/tunnel_enroll.rs b/crates/didvan-server/src/routes/tunnel_enroll.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/didvan-server/src/routes/tunnel_enroll.rs
+@@ -0,0 +1,200 @@
++use super::tunnels::{Mapping, Tunnel, audit, load, validate_slots};
++use crate::{auth::AuthContext, error::ApiError, state::AppState};
++use axum::{
++    Json,
++    extract::{ConnectInfo, Extension, State},
++    http::HeaderMap,
++};
++use chrono::Utc;
++use didvan_db::DbError;
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++use std::net::SocketAddr;
++use uuid::Uuid;
++
++#[derive(Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Settings {
++    id: Uuid,
++    proof: String,
++    reverse: bool,
++    transport: String,
++    endpoints: Vec<SocketAddr>,
++    maps: Vec<Mapping>,
++}
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Proposal {
++    name: String,
++    ingress: bool,
++    settings: Settings,
++}
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Request {
++    cert: String,
++    proposal: Option<Proposal>,
++}
++
++pub async fn enroll(
++    State(state): State<AppState>,
++    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
++    headers: HeaderMap,
++    auth: AuthContext,
++    Json(body): Json<Request>,
++) -> Result<Json<Value>, ApiError> {
++    let ip = super::auth::client_ip_addr(&headers, peer);
++    let node = super::ops::agent_node(&state, &auth, ip).await?.id;
++    let _guard = state.config_lock.lock().await;
++    let saved: Option<String> =
++        sqlx::query_scalar("SELECT cert FROM tunnel_peers WHERE node_id=?1")
++            .bind(node.to_string())
++            .fetch_optional(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++    if saved.as_ref().is_some_and(|cert| cert != &body.cert) {
++        return Err(ApiError::Conflict("existing node identity differs".into()));
++    }
++    let Some(proposal) = body.proposal else {
++        return Ok(Json(json!({"node":node,"state":"ready"})));
++    };
++    if saved.is_none() {
++        return Ok(Json(json!({"node":node,"state":"pending"})));
++    }
++    let result = propose(&state, &auth, node, proposal).await?;
++    Ok(Json(json!({"node":node,"state":result})))
++}
++
++async fn propose(
++    state: &AppState,
++    auth: &AuthContext,
++    node: Uuid,
++    p: Proposal,
++) -> Result<&'static str, ApiError> {
++    let id = p.settings.id;
++    if id.is_nil()
++        || p.settings.proof.len() != 64
++        || !p.settings.proof.bytes().all(|c| c.is_ascii_hexdigit())
++        || p.name.is_empty()
++        || p.name.len() > 48
++        || !p
++            .name
++            .bytes()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
++    {
++        return Err(ApiError::BadRequest("invalid CLI profile".into()));
++    }
++    let db = state.db.pool();
++    let seen:Option<(String,String,bool)>=sqlx::query_as("SELECT ingress,exit_node,EXISTS(SELECT 1 FROM tunnels WHERE id=?1) FROM tunnel_cli_history WHERE id=?1")
++        .bind(id.to_string()).fetch_optional(db).await.map_err(DbError::from)?;
++    if let Some((a, b, active)) = seen {
++        if (if p.ingress { a } else { b }) != node.to_string() {
++            return Err(ApiError::Conflict("profile belongs to another node".into()));
++        }
++        return Ok(if active { "accepted" } else { "deleted" });
++    }
++    let now = Utc::now().timestamp();
++    let doc = json!(&p.settings).to_string();
++    let mut t = Tunnel {
++        id,
++        revision: Uuid::new_v4(),
++        name: p.name,
++        ingress: node,
++        exit: Uuid::nil(),
++        enabled: true,
++        reverse: p.settings.reverse,
++        transport: p.settings.transport,
++        endpoints: p.settings.endpoints,
++        maps: p.settings.maps,
++        group: String::new(),
++        priority: 0,
++        compact: false,
++    };
++    t.validate()?;
++    sqlx::query("DELETE FROM tunnel_proposals WHERE created<?1")
++        .bind(now - 1800)
++        .execute(db)
++        .await
++        .map_err(DbError::from)?;
++    let first: Option<(String, bool, String, String)> =
++        sqlx::query_as("SELECT node_id,ingress,name,doc FROM tunnel_proposals WHERE id=?1")
++            .bind(id.to_string())
++            .fetch_optional(db)
++            .await
++            .map_err(DbError::from)?;
++    let Some((peer, side, name, original)) = first else {
++        let count: i64 =
++            sqlx::query_scalar("SELECT count(*) FROM tunnel_proposals WHERE node_id=?1")
++                .bind(node.to_string())
++                .fetch_one(db)
++                .await
++                .map_err(DbError::from)?;
++        if count >= 64 {
++            return Err(ApiError::TooManyRequests("too many pending tunnels".into()));
++        }
++        sqlx::query("INSERT INTO tunnel_proposals(id,node_id,ingress,name,doc,created) VALUES(?1,?2,?3,?4,?5,?6)")
++            .bind(id.to_string()).bind(node.to_string()).bind(p.ingress).bind(t.name).bind(doc).bind(now)
++            .execute(db).await.map_err(DbError::from)?;
++        return Ok("pending");
++    };
++    let other = Uuid::parse_str(&peer)
++        .map_err(|_| ApiError::Internal("invalid enrollment record".into()))?;
++    if doc != original || (side == p.ingress) != (other == node) {
++        return Err(ApiError::Conflict("node or settings mismatch".into()));
++    }
++    if other == node {
++        return Ok("pending");
++    }
++    if p.ingress {
++        t.exit = other;
++    } else {
++        t.ingress = other;
++        t.exit = node;
++    }
++    if p.ingress != t.reverse {
++        t.name = name;
++    }
++    t.validate()?;
++    let rows = load(state, None).await?;
++    if rows.iter().any(|r| r.id == id) {
++        return Err(ApiError::Conflict("existing tunnel id".into()));
++    }
++    validate_slots(state, &t, &rows).await?;
++    commit(state, auth, &t, now).await?;
++    Ok("accepted")
++}
++
++async fn commit(
++    state: &AppState,
++    auth: &AuthContext,
++    t: &Tunnel,
++    now: i64,
++) -> Result<(), ApiError> {
++    let db = state.db.pool();
++    let id = t.id;
++    let mut tx = db.begin().await.map_err(DbError::from)?;
++    sqlx::query("INSERT INTO tunnels (id,ingress,exit_node,doc) VALUES(?1,?2,?3,?4)")
++        .bind(id.to_string())
++        .bind(t.ingress.to_string())
++        .bind(t.exit.to_string())
++        .bind(json!(&t).to_string())
++        .execute(&mut *tx)
++        .await
++        .map_err(DbError::from)?;
++    sqlx::query("INSERT INTO tunnel_cli_history(id,ingress,exit_node,created) VALUES(?1,?2,?3,?4)")
++        .bind(id.to_string())
++        .bind(t.ingress.to_string())
++        .bind(t.exit.to_string())
++        .bind(now)
++        .execute(&mut *tx)
++        .await
++        .map_err(DbError::from)?;
++    sqlx::query("DELETE FROM tunnel_proposals WHERE id=?1")
++        .bind(id.to_string())
++        .execute(&mut *tx)
++        .await
++        .map_err(DbError::from)?;
++    tx.commit().await.map_err(DbError::from)?;
++    audit(state, auth, "tunnel.cli_enrolled", id).await?;
++    Ok(())
++}
+diff --git a/web/public/tht-install.sh b/web/public/tht-install.sh
+new file mode 100644
+--- /dev/null
++++ b/web/public/tht-install.sh
+@@ -0,0 +1,19 @@
++#!/usr/bin/env bash
++set -euo pipefail
++install_thehole_tunnel() {
++    if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
++        printf '%s\n' 'TheHole Tunnel requires Linux x86_64.' >&2
++        exit 1
++    fi
++    scratch=$(mktemp -d)
++    trap 'rm -rf -- "$scratch"' EXIT
++    curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 180 'https://github.com/theholecore/thehole-tunnel/releases/download/v0.5.0/thehole-tunnel-0.5.0-linux-x86_64.tar.gz' -o "$scratch/tht.tgz"
++    printf '%s  %s\n' '7daf22120dd6a5767c4b1edff5d520c3a14837c8b814a5ef6b17f87db13838c0' "$scratch/tht.tgz" | sha256sum --quiet -c -
++    tar xzf "$scratch/tht.tgz" -C "$scratch"
++    if ( : </dev/tty ) 2>/dev/null; then
++        bash "$scratch/thehole-tunnel/install.sh" "$@" </dev/tty
++    else
++        bash "$scratch/thehole-tunnel/install.sh" "$@" </dev/null
++    fi
++}
++install_thehole_tunnel "$@"

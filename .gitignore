@@ -1,0 +1,12 @@
+/target
+*.key
+*.json
+*.pem
+__pycache__
+
+/dist
+/.gozar
+**/.gozar*
+*.pending
+*.bak
+.live/

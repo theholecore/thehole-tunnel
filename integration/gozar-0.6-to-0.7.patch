@@ -1,0 +1,1166 @@
+diff --git a/crates/didvan-server/src/auth/mod.rs b/crates/didvan-server/src/auth/mod.rs
+--- a/crates/didvan-server/src/auth/mod.rs
++++ b/crates/didvan-server/src/auth/mod.rs
+@@ -285,7 +285,7 @@
+         if ctx.edge.is_some()
+             && !matches!(
+                 route,
+-                "agent/tunnels" | "agent/tunnels/enroll" | "agent/sync" | "agent/heartbeat" | "agent/traffic/snapshot"
++                "agent/tunnels" | "agent/tunnels/releases" | "agent/tunnels/enroll" | "agent/sync" | "agent/heartbeat" | "agent/traffic/snapshot"
+             )
+         {
+             return Err(ApiError::Forbidden(
+diff --git a/crates/didvan-server/src/routes/mod.rs b/crates/didvan-server/src/routes/mod.rs
+--- a/crates/didvan-server/src/routes/mod.rs
++++ b/crates/didvan-server/src/routes/mod.rs
+@@ -206,6 +206,10 @@
+             "/nodes/{id}/agent-key/rotate",
+             post(system::rotate_node_agent_key),
+         )
++        .route("/agent/tunnels/releases", post(tunnels::quality::inventory))
++        .route("/tunnels/peers/{id}/release", post(tunnels::quality::select))
++        .route("/tunnels/import", post(tunnels::batch))
++        .route("/tunnels/{id}/quality", get(tunnels::quality::history).post(tunnels::quality::configure))
+         .route("/agent/tunnels", post(tunnels::sync))
+         .route("/agent/tunnels/enroll", post(tunnel_enroll::enroll))
+         .route("/tunnels", get(tunnels::list).put(tunnels::save))
+diff --git a/crates/didvan-server/src/routes/tunnels.rs b/crates/didvan-server/src/routes/tunnels.rs
+--- a/crates/didvan-server/src/routes/tunnels.rs
++++ b/crates/didvan-server/src/routes/tunnels.rs
+@@ -1,3 +1,5 @@
++#[path = "tunnel_quality.rs"]
++pub(super) mod quality;
+ use crate::{auth::AuthContext, error::ApiError, state::AppState};
+ use axum::{
+     Json,
+@@ -321,8 +323,11 @@
+             (key, json!({"probe":probe,"watch":obs}))
+         })
+         .collect();
++    let tunnels = load(&state, None).await?;
++    let insights = quality::summary(&state, &tunnels, &peers).await?;
++    let releases = quality::slots(&state).await?;
+     Ok(Json(
+-        json!({"peers":peers,"cli":cli,"tunnels":load(&state,None).await?,"checks":readings,"now":Utc::now().timestamp()}),
++        json!({"insights":insights,"releases":releases,"peers":peers,"cli":cli,"tunnels":tunnels,"checks":readings,"now":Utc::now().timestamp()}),
+     ))
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -399,6 +404,7 @@
+         .get("x-tunnel-version")
+         .and_then(|v| v.to_str().ok())
+     {
++        Some("3") if headers.get("x-tunnel-agent").is_some_and(|v| v == "0.7.0") => 5i64,
+         Some("4") => 4i64,
+         Some("3") if headers.get("x-tunnel-features").is_some_and(|v| v == "4") => 4,
+         Some("3") => 3i64,
+@@ -429,8 +435,9 @@
+     } else {
+         HashMap::new()
+     };
++    let quality_docs = quality::records(&state, Some(id)).await?;
+     let mut plans = Vec::new();
+-    for t in load(&state, Some(id)).await?.into_iter().filter(|t| {
++    for mut t in load(&state, Some(id)).await?.into_iter().filter(|t| {
+         t.enabled
+             && (version >= 2 || t.maps.iter().all(|m| m.backups.is_empty()))
+             && (version >= 3
+@@ -445,6 +452,21 @@
+             if t.needs_v4() && (version < 4 || *peer_version < 4) {
+                 continue;
+             }
++            let manual = if ingress && version >= 3 {
++                monitor(&state, &t, &records, &h.reports).await?
++            } else {
++                0
++            };
++            let (probe, survey) = quality::apply(
++                &state,
++                &mut t,
++                &quality_docs,
++                &h.reports,
++                ingress,
++                manual,
++                version >= 5 && *peer_version >= 5,
++            )
++            .await?;
+             let mut plan = json!({"id":t.id,"revision":t.revision,"ingress":ingress,"peer_cert":cert,"maps":t.maps,"reverse":t.reverse,"transport":t.transport,"endpoints":t.endpoints});
+             if version >= 3 {
+                 plan["group"] = json!(t.group);
+@@ -454,8 +476,11 @@
+                     plan["pool"] = json!(t.pool);
+                 }
+                 if ingress {
+-                    plan["probe"] = json!(monitor(&state, &t, &records, &h.reports).await?);
++                    plan["probe"] = json!(probe);
+                 }
++            }
++            if survey {
++                plan["survey"] = json!(true);
+             }
+             plans.push(plan);
+         }
+@@ -464,6 +489,7 @@
+         [(
+             "x-tunnel-version",
+             match version {
++                5 => "5",
+                 4 => "4",
+                 3 => "3",
+                 _ => "2",
+@@ -766,6 +792,57 @@
+     ))
+ }
+ 
++pub async fn batch(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Json(batch): Json<Vec<Tunnel>>,
++) -> Result<Json<Vec<Tunnel>>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    if !(1..=32).contains(&batch.len()) {
++        return Err(ApiError::BadRequest("import 1 to 32 tunnels".into()));
++    }
++    let _guard = state.config_lock.lock().await;
++    let mut all = load(&state, None).await?;
++    let start = all.len();
++    for mut item in batch {
++        if !item.id.is_nil() || !item.revision.is_nil() || item.enabled || !item.group.is_empty() {
++            return Err(ApiError::BadRequest(
++                "only new disabled drafts allowed".into(),
++            ));
++        }
++        item.validate()?;
++        if all.iter().any(|t| {
++            t.ingress == item.ingress
++                && (t.name == item.name || t.ports().iter().any(|p| item.ports().contains(p)))
++        }) {
++            return Err(ApiError::Conflict("duplicate import or port".into()));
++        }
++        item.enabled = true;
++        validate_slots(&state, &item, &all).await?;
++        item.enabled = false;
++        item.id = Uuid::new_v4();
++        item.revision = Uuid::new_v4();
++        all.push(item);
++    }
++    let items = all.split_off(start);
++    let mut tx = state.db.pool().begin().await.map_err(DbError::from)?;
++    for item in &items {
++        sqlx::query("INSERT INTO tunnels(id,ingress,exit_node,doc) VALUES(?1,?2,?3,?4)")
++            .bind(item.id.to_string())
++            .bind(item.ingress.to_string())
++            .bind(item.exit.to_string())
++            .bind(json!(item).to_string())
++            .execute(&mut *tx)
++            .await
++            .map_err(DbError::from)?;
++    }
++    tx.commit().await.map_err(DbError::from)?;
++    for item in &items {
++        audit(&state, &auth, "tunnel.import", item.id).await?;
++    }
++    Ok(Json(items))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/web/src/pages/TunnelsPage.tsx b/web/src/pages/TunnelsPage.tsx
+--- a/web/src/pages/TunnelsPage.tsx
++++ b/web/src/pages/TunnelsPage.tsx
+@@ -1,3 +1,4 @@
++import {Quality,Flags,ImportPanel,ReleasesPanel,type Insight,type Releases} from "./TunnelTools";
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+ import {
+@@ -79,6 +80,8 @@
+   fds?: number;
+ };
+ type Fleet = {
++  insights?:Record<string,Insight>;
++  releases?:Releases;
+   cli?: string[];
+   tunnels: Tunnel[];
+   now: number;
+@@ -165,6 +168,7 @@
+   const remote = (nodes.data ?? []).filter((n) => !n.is_local);
+   const names = (id: string) => remote.find((n) => n.id === id)?.name ?? id;
+   const [draft, setDraft] = useState<Tunnel | null>(null);
++  const [importing, setImporting] = useState(false);
+   const [install, setInstall] = useState(false);
+   const panelURL = (location.origin + getBasePath()).replaceAll("'", "%27");
+   const installer = "curl -fsSL '" + panelURL + "/tht-install.sh' | sudo bash";
+@@ -395,6 +399,7 @@
+           </p>
+         </div>
+         <div className="flex flex-wrap gap-2">
++          <Button variant="ghost" onClick={()=>setImporting(true)} disabled={remote.length<2}>{bi("انتقال گروهی BackPack","Import BackPack")}</Button>
+           <Button variant="ghost" onClick={() => setInstall(true)}>
+             <Terminal size={16} />
+             {bi("نصب و اتصال CLI", "Install & Connect CLI")}
+@@ -504,6 +509,7 @@
+                         }
+                       />
+                       <strong className="break-all">{t.name}</strong>
++                      {t.id&&<Flags data={fleet.data?.insights?.[t.id]}/>}
+                       {t.id && fleet.data?.cli?.includes(t.id) && (
+                         <Badge tone="blue">CLI</Badge>
+                       )}
+@@ -912,6 +918,7 @@
+               )}
+               value={metricsUrl}
+             />
++            {active.id && active.revision && fleet.data?.insights?.[active.id] && <Quality key={active.id} id={active.id} revision={active.revision} data={fleet.data.insights[active.id]} eligible={active.enabled&&!active.group&&active.transport!=="quic"&&online(active)&&[active.ingress,active.exit].every(n=>(peer(n)?.protocol??0)>=5&&report(active,n)?.active===0)} refresh={fleet.refetch}/>}
+             <InlineAlert
+               message={
+                 error ??
+@@ -925,6 +932,9 @@
+             />
+           </div>
+         )}
++      </EditorDrawer>
++      <EditorDrawer open={importing} title={bi("انتقال گروهی BackPack","Import BackPack")} onClose={()=>setImporting(false)}>
++       {importing&&<ImportPanel nodes={remote} done={()=>setImporting(false)} refresh={fleet.refetch}/>}
+       </EditorDrawer>
+       <EditorDrawer
+         open={install}
+@@ -943,7 +953,7 @@
+               "نصب و اتصال به همین پنل",
+               "Install And Connect To This Panel",
+             )}
+-            value={installer + " -s -- panel --url '" + panelURL + "'"}
++            value={installer + " -s -- --managed-updates panel --url '" + panelURL + "'"}
+           />
+           <CopyableField
+             label={bi("نصب مستقل", "Standalone Installation")}
+@@ -967,6 +977,7 @@
+             label={bi("انتقال پورت‌ها", "Migrate Ports")}
+             value="sudo tht addtunnel --migrate"
+           />
++          <ReleasesPanel nodes={remote} releases={fleet.data?.releases??{}} installer={installer} refresh={fleet.refetch}/>
+         </div>
+       </EditorDrawer>
+       <EditorDrawer
+diff --git a/crates/didvan-db/migrations/0029_tunnel_quality.sql b/crates/didvan-db/migrations/0029_tunnel_quality.sql
+new file mode 100644
+--- /dev/null
++++ b/crates/didvan-db/migrations/0029_tunnel_quality.sql
+@@ -0,0 +1,10 @@
++CREATE TABLE tunnel_insights (
++    tunnel_id TEXT PRIMARY KEY NOT NULL REFERENCES tunnels(id) ON DELETE CASCADE,
++    revision TEXT NOT NULL,
++    doc TEXT NOT NULL
++);
++CREATE TABLE tunnel_releases (
++    node_id TEXT PRIMARY KEY NOT NULL REFERENCES tunnel_peers(node_id) ON DELETE CASCADE,
++    seen INTEGER NOT NULL,
++    doc TEXT NOT NULL
++);
+diff --git a/crates/didvan-server/src/routes/tunnel_quality.rs b/crates/didvan-server/src/routes/tunnel_quality.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/didvan-server/src/routes/tunnel_quality.rs
+@@ -0,0 +1,646 @@
++use super::{
++    AdminRole, ApiError, AppState, AuthContext, ConnectInfo, DbError, Deserialize, Extension,
++    HashMap, HeaderMap, Json, Path, Report, Serialize, SocketAddr, State, Status, Tunnel, Utc,
++    Uuid, Value, audit, json, load,
++};
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Limits {
++    every: u32,
++    min_kbps: u64,
++    max_cpu: u64,
++    max_rss: u64,
++    max_ms: u64,
++}
++impl Default for Limits {
++    fn default() -> Self {
++        Self {
++            every: 0,
++            min_kbps: 0,
++            max_cpu: 90,
++            max_rss: 256,
++            max_ms: 350,
++        }
++    }
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Reading {
++    at: i64,
++    transport: String,
++    pool: u8,
++    kbps: u64,
++    rtt_us: u64,
++    cpu: Option<u64>,
++    rss: Option<u64>,
++    survey: bool,
++    checked: u64,
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Profile {
++    mode: String,
++    pool: u8,
++}
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
++struct Quality {
++    limits: Limits,
++    history: Vec<Reading>,
++    next: i64,
++    probe: i64,
++    trial: Option<Trial>,
++    winner: Option<Profile>,
++    outcome: String,
++}
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Trial {
++    revision: Uuid,
++    started: i64,
++    since: i64,
++    profiles: Vec<Profile>,
++    cursor: usize,
++    speeds: Vec<u64>,
++    scores: Vec<u64>,
++}
++impl Trial {
++    fn new(t: &Tunnel, now: i64) -> Self {
++        let mut profiles = Vec::new();
++        let mut add = |mode: &str, pool| {
++            profiles.push(Profile {
++                mode: mode.into(),
++                pool,
++            });
++        };
++        if t.transport == "auto" {
++            add("quic", 0);
++        }
++        if t.maps.iter().any(|m| m.udp) {
++            add("h2", 0);
++            add("wss", 0);
++        } else {
++            add("tcp", 2);
++            add("tcpmux", 2);
++            add("h2", 2);
++            add("wss", 2);
++            if !t.compact {
++                add("tcp", 8);
++                add("tcpmux", 8);
++                add("h2", 8);
++                add("wss", 8);
++            }
++        }
++        Self {
++            revision: Uuid::new_v4(),
++            started: now,
++            since: now,
++            profiles,
++            cursor: 0,
++            speeds: vec![],
++            scores: vec![],
++        }
++    }
++    fn finish_step(&mut self, now: i64) -> bool {
++        self.speeds.sort_unstable();
++        let rate = if self.speeds.len() == 3 {
++            self.speeds[1]
++        } else {
++            0
++        };
++        self.scores.push(rate);
++        self.speeds.clear();
++        self.cursor += 1;
++        self.revision = Uuid::new_v4();
++        self.since = now;
++        self.cursor == self.profiles.len()
++    }
++    fn best(&self) -> Option<Profile> {
++        let mut best = 0;
++        let mut choice = None;
++        for (profile, rate) in self.profiles.iter().zip(&self.scores) {
++            if *rate > best + best / 10 {
++                best = *rate;
++                choice = Some(profile.clone());
++            }
++        }
++        choice
++    }
++}
++impl Quality {
++    fn record(&mut self, r: &Report, t: &Tunnel, now: i64, trial: Option<&Profile>) {
++        let (mode, pool) = trial.map_or_else(
++            || {
++                (
++                    serde_json::to_value(&r.status)
++                        .ok()
++                        .and_then(|v| v.as_str().map(str::to_owned))
++                        .unwrap_or_default(),
++                    t.pool,
++                )
++            },
++            |p| (p.mode.clone(), p.pool),
++        );
++        self.history.push(Reading {
++            at: now,
++            transport: mode,
++            pool,
++            kbps: r.kbps.min(1_000_000_000),
++            rtt_us: r.rtt_us,
++            cpu: r.agent_cpu_milli,
++            rss: r.rss_kib,
++            survey: trial.is_some(),
++            checked: r.checked,
++        });
++        if self.history.len() > 96 {
++            self.history.remove(0);
++        }
++    }
++    fn advance(&mut self, t: &mut Tunnel, reports: &[Report], now: i64, manual: i64) -> bool {
++        let mut changed = false;
++        if let Some(mut trial) = self.trial.take() {
++            let found = reports
++                .iter()
++                .find(|r| r.id == t.id && r.revision == trial.revision);
++            if now - trial.started > 480
++                || found.is_some_and(|r| matches!(r.status, Status::Denied))
++            {
++                self.outcome = "expired".into();
++                self.probe = 0;
++                return true;
++            }
++            if let Some(r) = found.filter(|r| r.online()) {
++                if self.probe > 0 && r.checked == self.probe as u64 {
++                    self.record(r, t, now, trial.profiles.get(trial.cursor));
++                    trial.speeds.push(r.kbps.min(1_000_000_000));
++                    self.probe = 0;
++                    changed = true;
++                }
++                if self.probe == 0 && trial.speeds.len() < 3 && r.checked < now as u64 {
++                    self.probe = now;
++                    changed = true;
++                }
++            }
++            if trial.speeds.len() >= 3 || now - trial.since >= 45 {
++                self.probe = 0;
++                changed = true;
++                if trial.finish_step(now) {
++                    self.winner = trial.best();
++                    if let Some(ref best) = self.winner {
++                        t.transport.clone_from(&best.mode);
++                        t.pool = best.pool;
++                        t.revision = Uuid::new_v4();
++                        self.outcome = "selected".into();
++                    } else {
++                        self.outcome = "failed".into();
++                    }
++                    return true;
++                }
++            }
++            self.trial = Some(trial);
++        } else {
++            if let Some(r) = reports
++                .iter()
++                .find(|r| r.id == t.id && r.revision == t.revision && r.online())
++            {
++                let wanted = manual.max(self.probe);
++                if wanted > 0
++                    && r.checked == wanted as u64
++                    && self.history.last().is_none_or(|h| h.checked != r.checked)
++                {
++                    self.record(r, t, now, None);
++                    self.probe = 0;
++                    self.next = now + i64::from(self.limits.every) * 60;
++                    changed = true;
++                }
++                if self.limits.every > 0
++                    && now >= self.next
++                    && self.probe == 0
++                    && manual == 0
++                    && r.active == 0
++                {
++                    self.probe = now;
++                    self.next = now + i64::from(self.limits.every) * 60;
++                    changed = true;
++                }
++            }
++            if self.probe != 0 && now - self.probe >= 60 {
++                self.probe = 0;
++                changed = true;
++            }
++        }
++        changed
++    }
++}
++
++fn decode(doc: &str) -> Result<Quality, ApiError> {
++    serde_json::from_str(doc).map_err(|_| ApiError::Internal("invalid tunnel history".into()))
++}
++type Records = HashMap<String, (String, String)>;
++pub(super) async fn records(state: &AppState, node: Option<Uuid>) -> Result<Records, ApiError> {
++    let list=sqlx::query_as::<_,(String,String,String)>("SELECT q.tunnel_id,q.revision,q.doc FROM tunnel_insights q JOIN tunnels t ON t.id=q.tunnel_id WHERE ?1 IS NULL OR t.ingress=?1 OR t.exit_node=?1")
++        .bind(node.map(|n|n.to_string())).fetch_all(state.db.pool()).await.map_err(DbError::from)?;
++    Ok(list.into_iter().map(|(k, r, d)| (k, (r, d))).collect())
++}
++fn snapshot(t: &Tunnel, rows: &Records) -> Result<Quality, ApiError> {
++    let Some((rev, doc)) = rows.get(&t.id.to_string()) else {
++        return Ok(Quality::default());
++    };
++    let mut q = decode(doc)?;
++    if t.revision.to_string() != *rev {
++        q.probe = 0;
++        q.trial = None;
++        q.winner = None;
++        q.outcome.clear();
++    }
++    Ok(q)
++}
++pub(super) async fn apply(
++    state: &AppState,
++    t: &mut Tunnel,
++    rows: &Records,
++    reports: &[Report],
++    ingress: bool,
++    manual: i64,
++    capable: bool,
++) -> Result<(i64, bool), ApiError> {
++    let id = t.id.to_string();
++    if !rows.contains_key(&id) && manual == 0 {
++        return Ok((0, false));
++    }
++    let original = t.revision;
++    let now = Utc::now().timestamp();
++    let mut q = snapshot(t, rows)?;
++    if q.trial.is_some() && !capable {
++        q.trial = None;
++        q.outcome = "expired".into();
++        q.probe = 0;
++        sqlx::query("UPDATE tunnel_insights SET doc=?1 WHERE tunnel_id=?2 AND doc=?3")
++            .bind(json!(q).to_string())
++            .bind(id)
++            .bind(rows.get(&t.id.to_string()).map(|e| &e.1))
++            .execute(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++        return Ok((0, false));
++    }
++    if ingress && q.advance(t, reports, now, manual) {
++        let mut tx = state.db.pool().begin().await.map_err(DbError::from)?;
++        let changed=sqlx::query("INSERT INTO tunnel_insights(tunnel_id,revision,doc) SELECT id,?2,?3 FROM tunnels WHERE id=?1 AND json_extract(doc,'$.revision')=?4 ON CONFLICT(tunnel_id) DO UPDATE SET revision=excluded.revision,doc=excluded.doc WHERE tunnel_insights.doc=?5")
++           .bind(&id).bind(t.revision.to_string()).bind(json!(q).to_string()).bind(original.to_string()).bind(rows.get(&id).map(|p|&p.1))
++           .execute(&mut *tx).await.map_err(DbError::from)?;
++        if changed.rows_affected() != 1 {
++            return Err(ApiError::Conflict("tunnel policy changed".into()));
++        }
++        if original != t.revision {
++            t.validate()?;
++            sqlx::query(
++                "UPDATE tunnels SET doc=?1 WHERE id=?2 AND json_extract(doc,'$.revision')=?3",
++            )
++            .bind(json!(t).to_string())
++            .bind(&id)
++            .bind(original.to_string())
++            .execute(&mut *tx)
++            .await
++            .map_err(DbError::from)?;
++        }
++        tx.commit().await.map_err(DbError::from)?;
++    }
++    if let Some(trial) = &q.trial {
++        if now - trial.started > 480 {
++            return Ok((0, false));
++        }
++        let p = trial
++            .profiles
++            .get(trial.cursor)
++            .ok_or_else(|| ApiError::Internal("invalid profile".into()))?;
++        t.transport.clone_from(&p.mode);
++        t.pool = p.pool;
++        t.revision = trial.revision;
++        return Ok((q.probe, true));
++    }
++    Ok((q.probe.max(manual), false))
++}
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Settings {
++    action: String,
++    revision: Uuid,
++    limits: Option<Limits>,
++}
++pub async fn configure(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Path(id): Path<Uuid>,
++    Json(body): Json<Settings>,
++) -> Result<Json<Value>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    let _guard = state.config_lock.lock().await;
++    let t = load(&state, None)
++        .await?
++        .into_iter()
++        .find(|t| t.id == id && t.revision == body.revision)
++        .ok_or_else(|| ApiError::Conflict("refresh tunnel first".into()))?;
++    let docs = records(&state, Some(t.ingress)).await?;
++    let mut q = snapshot(&t, &docs)?;
++    let now = Utc::now().timestamp();
++    match body.action.as_str() {
++        "limits" => {
++            let limits = body
++                .limits
++                .ok_or_else(|| ApiError::BadRequest("missing thresholds".into()))?;
++            if !matches!(limits.every, 0 | 1 | 5 | 15 | 60)
++                || limits.min_kbps > 1_000_000_000
++                || limits.max_cpu > 10000
++                || limits.max_rss > 1_000_000
++                || limits.max_ms > 60_000
++            {
++                return Err(ApiError::BadRequest("invalid thresholds".into()));
++            }
++            q.limits = limits;
++            if q.trial.is_none() {
++                q.next = 0;
++                q.probe = 0;
++            }
++        }
++        "survey"
++            if t.enabled && q.trial.is_none() && t.group.is_empty() && t.transport != "quic" =>
++        {
++            let peers:Vec<String>=sqlx::query_scalar("SELECT reports FROM tunnel_peers WHERE node_id IN (?1,?2) AND seen>?3 AND protocol>=5")
++                .bind(t.ingress.to_string()).bind(t.exit.to_string()).bind(now-20).fetch_all(state.db.pool()).await.map_err(DbError::from)?;
++            if peers.len() != 2
++                || !peers.iter().all(|raw| {
++                    serde_json::from_str::<Vec<Report>>(raw).is_ok_and(|list| {
++                        list.iter().any(|r| {
++                            r.id == id && r.revision == t.revision && r.online() && r.active == 0
++                        })
++                    })
++                })
++            {
++                return Err(ApiError::Conflict("two idle 0.7 agents required".into()));
++            }
++            q.trial = Some(Trial::new(&t, now));
++            q.probe = 0;
++            q.winner = None;
++            q.outcome = "running".into();
++        }
++        "cancel" if q.trial.is_some() => {
++            q.trial = None;
++            q.outcome = "cancelled".into();
++            q.probe = 0;
++        }
++        "clear" if q.trial.is_none() => q.history.clear(),
++        _ => return Err(ApiError::Conflict("action unavailable".into())),
++    }
++    let changed=sqlx::query("INSERT INTO tunnel_insights(tunnel_id,revision,doc) VALUES(?1,?2,?3) ON CONFLICT(tunnel_id) DO UPDATE SET revision=excluded.revision,doc=excluded.doc WHERE tunnel_insights.doc=?4")
++        .bind(id.to_string()).bind(t.revision.to_string()).bind(json!(q).to_string()).bind(docs.get(&id.to_string()).map(|e|&e.1)).execute(state.db.pool()).await.map_err(DbError::from)?;
++    if changed.rows_affected() != 1 {
++        return Err(ApiError::Conflict("quality changed, refresh".into()));
++    }
++    audit(&state, &auth, &format!("tunnel.{}", body.action), id).await?;
++    Ok(Json(json!(q)))
++}
++pub(super) async fn summary(
++    state: &AppState,
++    tunnels: &[Tunnel],
++    peers: &[Value],
++) -> Result<Value, ApiError> {
++    let docs = records(state, None).await?;
++    let mut out = json!({});
++    let now = Utc::now().timestamp();
++    for t in tunnels {
++        let mut q = snapshot(t, &docs)?;
++        let mut alerts = Vec::new();
++        if t.enabled && q.trial.is_none() {
++            for node in [t.ingress, t.exit] {
++                let r = peers
++                    .iter()
++                    .find(|p| p["node"] == node.to_string() && p["online"] == true)
++                    .and_then(|p| p["reports"].as_array())
++                    .and_then(|list| {
++                        list.iter().find(|r| {
++                            r["id"] == t.id.to_string() && r["revision"] == t.revision.to_string()
++                        })
++                    });
++                let Some(r) = r else {
++                    alerts.push("offline");
++                    continue;
++                };
++                if r["status"] == "waiting" || r["status"] == "denied" {
++                    alerts.push("offline");
++                }
++                let limits = &q.limits;
++                if limits.max_cpu > 0
++                    && r["agent_cpu_milli"].as_u64().unwrap_or_default() > limits.max_cpu * 10
++                {
++                    alerts.push("cpu");
++                }
++                if limits.max_rss > 0
++                    && r["rss_kib"].as_u64().unwrap_or_default() > limits.max_rss * 1024
++                {
++                    alerts.push("memory");
++                }
++                if limits.max_ms > 0
++                    && r["rtt_us"].as_u64().unwrap_or_default() > limits.max_ms * 1000
++                {
++                    alerts.push("latency");
++                }
++            }
++            if let Some(last) = q.history.iter().rev().find(|h| !h.survey)
++                && now - last.at <= i64::from(q.limits.every.max(5)) * 120
++                && (last.kbps == 0 || last.kbps < q.limits.min_kbps)
++            {
++                alerts.push("speed");
++            }
++        }
++        alerts.sort_unstable();
++        alerts.dedup();
++        let count = q.history.len();
++        if count > 8 {
++            q.history.drain(..count - 8);
++        }
++        let mut doc = json!(q);
++        doc["alerts"] = json!(alerts);
++        doc["count"] = json!(count);
++        out[t.id.to_string()] = doc;
++    }
++    Ok(out)
++}
++pub async fn history(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Path(id): Path<Uuid>,
++) -> Result<Json<Value>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    let raw: Option<String> =
++        sqlx::query_scalar("SELECT doc FROM tunnel_insights WHERE tunnel_id=?1")
++            .bind(id.to_string())
++            .fetch_optional(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++    Ok(Json(match raw {
++        Some(doc) => json!(decode(&doc)?.history),
++        None => json!([]),
++    }))
++}
++
++#[derive(Debug, Deserialize, Serialize, Default)]
++#[serde(default, deny_unknown_fields)]
++struct Slot {
++    current: String,
++    latest: String,
++    previous: Option<String>,
++    target: Option<String>,
++    request: Option<Uuid>,
++    result: String,
++    expires: i64,
++}
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Inventory {
++    cert: String,
++    current: String,
++    latest: String,
++    previous: Option<String>,
++    request: Option<Uuid>,
++    result: String,
++}
++pub async fn inventory(
++    State(state): State<AppState>,
++    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
++    headers: HeaderMap,
++    auth: AuthContext,
++    Json(body): Json<Inventory>,
++) -> Result<Json<Value>, ApiError> {
++    let ip = super::super::auth::client_ip_addr(&headers, peer);
++    let id = super::super::ops::agent_node(&state, &auth, ip).await?.id;
++    let _guard = state.config_lock.lock().await;
++    let raw:Option<Option<String>>=sqlx::query_scalar("SELECT r.doc FROM tunnel_peers p LEFT JOIN tunnel_releases r ON p.node_id=r.node_id WHERE p.node_id=?1 AND p.cert=?2").bind(id.to_string()).bind(&body.cert).fetch_optional(state.db.pool()).await.map_err(DbError::from)?;
++    let Some(doc) = raw else {
++        return Err(ApiError::Conflict("pin mismatch".into()));
++    };
++    if body.latest != "0.7.0"
++        || body.previous.as_ref().is_some_and(|p| p != "0.6.0")
++        || !(body.current == body.latest || Some(&body.current) == body.previous.as_ref())
++        || !matches!(body.result.as_str(), "" | "restored" | "failed" | "applied")
++    {
++        return Err(ApiError::BadRequest("invalid local slots".into()));
++    }
++    let mut slot: Slot = doc
++        .and_then(|d| serde_json::from_str(&d).ok())
++        .unwrap_or_default();
++    let now = Utc::now().timestamp();
++    slot.current = body.current;
++    slot.latest = body.latest;
++    slot.previous = body.previous;
++    if slot.request.is_some()
++        && (slot.request == body.request
++            || slot.expires <= now
++            || slot.target.as_ref() == Some(&slot.current))
++    {
++        slot.result = if slot.request == body.request {
++            body.result
++        } else if slot.expires <= now {
++            "expired".into()
++        } else {
++            "applied".into()
++        };
++        slot.request = None;
++        slot.target = None;
++    }
++    sqlx::query("INSERT INTO tunnel_releases(node_id,seen,doc) VALUES(?1,?2,?3) ON CONFLICT(node_id) DO UPDATE SET seen=excluded.seen,doc=excluded.doc")
++        .bind(id.to_string()).bind(now).bind(json!(slot).to_string()).execute(state.db.pool()).await.map_err(DbError::from)?;
++    Ok(Json(json!({"request":slot.request,"target":slot.target})))
++}
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Selection {
++    target: String,
++    current: String,
++}
++pub async fn select(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Path(id): Path<Uuid>,
++    Json(body): Json<Selection>,
++) -> Result<Json<Value>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    let _guard = state.config_lock.lock().await;
++    let now = Utc::now().timestamp();
++    let doc: Option<String> =
++        sqlx::query_scalar("SELECT doc FROM tunnel_releases WHERE node_id=?1 AND seen>?2")
++            .bind(id.to_string())
++            .bind(now - 150)
++            .fetch_optional(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++    let mut slot: Slot = doc
++        .and_then(|d| serde_json::from_str(&d).ok())
++        .ok_or_else(|| ApiError::Conflict("local updater offline".into()))?;
++    if slot.current != body.current
++        || slot.current == body.target
++        || slot.request.is_some()
++        || !(body.target == slot.latest || Some(&body.target) == slot.previous.as_ref())
++    {
++        return Err(ApiError::Conflict("not staged or already queued".into()));
++    }
++    slot.target = Some(body.target);
++    slot.request = Some(Uuid::new_v4());
++    slot.expires = now + 180;
++    slot.result = "pending".into();
++    sqlx::query("UPDATE tunnel_releases SET doc=?1 WHERE node_id=?2")
++        .bind(json!(slot).to_string())
++        .bind(id.to_string())
++        .execute(state.db.pool())
++        .await
++        .map_err(DbError::from)?;
++    audit(&state, &auth, "tunnel.release", id).await?;
++    Ok(Json(json!(slot)))
++}
++pub(super) async fn slots(state: &AppState) -> Result<Value, ApiError> {
++    let rows: Vec<(String, i64, String)> =
++        sqlx::query_as("SELECT node_id,seen,doc FROM tunnel_releases")
++            .fetch_all(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++    let mut data = json!({});
++    for (node, seen, doc) in rows {
++        if let Ok(mut slot) = serde_json::from_str::<Value>(&doc) {
++            slot["online"] = json!(Utc::now().timestamp() - seen < 150);
++            data[node] = slot;
++        }
++    }
++    Ok(data)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Quality, Trial, Tunnel, Uuid, decode};
++    use serde_json::json;
++    #[test]
++    fn bounded_survey_and_tie_break() -> Result<(), Box<dyn std::error::Error>> {
++        let mut t: Tunnel = serde_json::from_value(
++            json!({"ingress":Uuid::new_v4(),"exit":Uuid::new_v4(),"name":"demo","reverse":true,"transport":"auto","enabled":true,"endpoints":["127.0.0.1:8123"],"maps":[{"listen":1111,"target":2222,"udp":false}]}),
++        )?;
++        let mut test = Trial::new(&t, 10);
++        assert_eq!(test.profiles.len(), 9);
++        test.speeds = vec![200, 1, 100];
++        assert!(!test.finish_step(15));
++        test.speeds = vec![103, 109, 9000];
++        assert!(!test.finish_step(20));
++        assert_eq!(test.best().map(|p| p.mode), Some("quic".to_owned()));
++        test.speeds = vec![0, 120, 125];
++        assert!(!test.finish_step(25));
++        assert_eq!(test.best().map(|p| p.mode), Some("tcpmux".to_owned()));
++        t.compact = true;
++        assert_eq!(Trial::new(&t, 10).profiles.len(), 5);
++        t.maps[0].udp = true;
++        assert_eq!(Trial::new(&t, 10).profiles.len(), 3);
++        let mut q = Quality {
++            trial: Some(Trial::new(&t, 10)),
++            ..Quality::default()
++        };
++        assert!(q.advance(&mut t, &[], 500, 0));
++        assert!(q.trial.is_none());
++        assert_eq!(q.outcome, "expired");
++        assert!(decode("invalid").is_err());
++        Ok(())
++    }
++}
+diff --git a/web/src/pages/TunnelTools.tsx b/web/src/pages/TunnelTools.tsx
+new file mode 100644
+--- /dev/null
++++ b/web/src/pages/TunnelTools.tsx
+@@ -0,0 +1,113 @@
++import { useState } from "react"
++import { useQuery } from "@tanstack/react-query"
++import { toast } from "sonner"
++import { apiFetch } from "@/lib/api"
++import { useI18n } from "@/lib/i18n"
++import { Button, Badge, InlineAlert, Input } from "@/components/ui/primitives"
++import { CopyableField } from "@/components/ui/origin-inputs"
++import { AppSelect } from "@/components/ui/select"
++import { ConfirmAction } from "@/components/confirm-action"
++import { drafts } from "@/lib/tunnel-import"
++
++type Profile={mode:string;pool:number}
++type Limits={every:number;max_ms:number;max_rss:number;min_kbps:number;max_cpu:number}
++type Sample={at:number;transport:string;pool:number;kbps:number;rtt_us:number;cpu?:number;rss?:number;survey:boolean}
++type Slot={online:boolean;current:string;latest:string;previous?:string;target?:string;result:string}
++export type Releases=Record<string,Slot>
++export type Insight={limits:Limits;history:Sample[];count:number;alerts:string[];trial?:{cursor:number;profiles:Profile[];speeds:number[]};outcome:string;winner?:Profile}
++type Host={id:string;name:string}
++type Refresh={refresh:()=>Promise<unknown>}
++function useBi(){
++ const {locale}=useI18n()
++ return (fa:string,en:string)=>locale==="fa"?fa:en
++}
++async function post(path:string,body:unknown){
++ return apiFetch(path,{method:"POST",body:JSON.stringify(body)})
++}
++export function Flags({data}:{data?:Insight}){
++ const bi=useBi()
++ const labels:Record<string,string>={offline:bi("قطع مسیر","Offline"),memory:bi("حافظهٔ بالا","High Memory"),cpu:bi("بار پردازنده","High CPU"),latency:bi("تأخیر بالا","High Latency"),speed:bi("افت سرعت","Low Throughput")}
++ if(data?.trial)return <Badge tone="blue">{bi("آزمون روش‌ها","Testing Paths")} {data.trial.cursor+1}/{data.trial.profiles.length}</Badge>
++ if(!data?.alerts.length)return null
++ return <div className="flex flex-wrap gap-1">{data.alerts.map(x=><Badge key={x} tone="orange">{labels[x]}</Badge>)}</div>
++}
++export function Quality({id,revision,data,eligible,refresh}:{id:string;revision:string;data:Insight;eligible:boolean}&Refresh){
++ const bi=useBi()
++ const [form,setForm]=useState(data.limits)
++ const [busy,setBusy]=useState(false)
++ const [expand,setExpand]=useState(false)
++ const url="/tunnels/"+id+"/quality"
++ const history=useQuery({queryKey:["tunnel-history",id,revision,data.count,data.history.at(-1)?.at],queryFn:()=>apiFetch<Sample[]>(url),enabled:expand})
++ const action=async (action:string)=>{
++   setBusy(true)
++   try{await post(url,{action,revision,limits:action==="limits"?form:undefined});await refresh();toast.success(bi("درخواست ثبت شد","Request Saved"))}
++   catch(e){toast.error(String(e))}
++   finally{setBusy(false)}
++ }
++ const trial=data.trial
++ const items=expand&&history.data?history.data:data.history
++ const cols:[keyof Limits,string,number][]=[["max_ms",bi("تأخیر، میلی‌ثانیه","RTT In ms"),60000],["min_kbps",bi("حداقل سرعت، Kbps","Minimum Kbps"),1000000000],["max_cpu",bi("پردازندهٔ عامل، ٪","Agent CPU %"),10000],["max_rss",bi("حافظهٔ عامل، MiB","Agent RSS In MiB"),1000000]]
++ return <section className="space-y-4 border-t border-[#6E6E6E]/30 pt-4">
++  <div className="flex flex-wrap items-center justify-between gap-2"><strong>{bi("انتخاب خودکار روش و تعداد اتصال","Choose Transport And Pool")}</strong><Flags data={data}/></div>
++  <p className="text-xs leading-6 text-[#FDFDFD]/70">{bi("روی یک پورت آزمایشی بدون کاربر اجرا کنید. در هر مرحله سه نمونه گرفته می‌شود. در پایان، سریع‌ترین روش پایدار ذخیره می‌شود. گروه‌ها و QUIC ثابت باید جداگانه تست شوند.","Use An Idle Test Port. Three Samples Per Profile. The Best Stable Profile Is Saved. Fixed QUIC And Groups Require Separate Tests.")}</p>
++  {trial?<div className="flex flex-wrap items-center gap-3"><bdi className="font-mono" dir="ltr">{trial.profiles[trial.cursor]?.mode.toUpperCase()} · {trial.speeds.length}/3</bdi><Button size="sm" disabled={busy} onClick={()=>void action("cancel")}>{bi("لغو و بازگشت","Cancel And Restore")}</Button></div>:
++    <ConfirmAction label={bi("آزمون و انتخاب خودکار","Test And Select")} disabled={!eligible||busy} description={bi("تا ۸ دقیقه روش انتقال عوض می‌شود و ممکن است ارتباط قطع شود. حدود ۵۴ مِبی‌بایت دادهٔ آزمایشی مصرف می‌شود. ادامه می‌دهید؟","May Interrupt Connections For Up To 8 Minutes. Uses Up To 54 MiB Of Test Payload. Continue?")} run={()=>action("survey")}/>}
++  {!eligible&&!trial&&<p className="text-xs">{bi("هر دو عامل ۰٫۷ باید متصل و بدون نشست فعال باشند. از روش خودکار یا روش مبتنی بر TCP استفاده کنید.","Requires Two Idle 0.7 Agents And Auto Or A TCP-Based Mode.")}</p>}
++  {data.winner&&<p>{bi("انتخاب نهایی","Selected")} <bdi dir="ltr" className="font-mono">{data.winner.mode.toUpperCase()} · {data.winner.pool||bi("تکی","Single")}</bdi></p>}
++  {["expired","failed","cancelled"].includes(data.outcome)&&<p className="text-[#F08700]">{bi("تنظیمات اصلی حفظ شد","Original Profile Kept")}</p>}
++  <strong className="block">{bi("پایش دوره‌ای و هشدارها","Scheduled Tests And Alerts")}</strong>
++  <p className="text-xs leading-6 text-[#FDFDFD]/70">{bi("سنجش ۲۵۶ کیبی‌بایتی فقط در زمان بیکاری انجام می‌شود. صفر هر هشدار را غیرفعال می‌کند. مصرف عامل مربوط به کل نود است.","256 KiB Tests Run When Idle. Zero Disables A Threshold. CPU And RSS Cover The Node Agent.")}</p>
++  <AppSelect value={String(form.every)} options={[0,1,5,15,60].map(n=>({value:String(n),label:n?bi("هر "+n+" دقیقه","Every "+n+" Minutes"):bi("فقط دستی","Manual Only")}))} onValueChange={v=>setForm({...form,every:Number(v)})}/>
++  <div className="grid grid-cols-2 gap-3">{cols.map(([k,label,max])=><label key={k} className="min-w-0 space-y-2 text-xs"><span>{label}</span><Input type="number" dir="ltr" min={0} max={max} value={form[k]} onChange={e=>setForm({...form,[k]:Number(e.target.value)})}/></label>)}</div>
++  <Button disabled={busy||cols.some(([k,,max])=>!Number.isInteger(form[k])||form[k]<0||form[k]>max)} onClick={()=>void action("limits")} size="sm">{bi("ذخیرهٔ هشدارها","Save Alerts")}</Button>
++  <div className="flex items-center justify-between gap-2"><strong>{bi("تاریخچهٔ سرعت","Speed History")} ({data.count}/96)</strong>{!!items.length&&<ConfirmAction label={bi("پاک کردن","Clear")} disabled={busy||!!trial} description={bi("نمونه‌های ذخیره‌شده حذف می‌شوند.","Delete Stored Measurements?")} run={()=>action("clear")}/>}</div>
++  <div className="max-h-72 overflow-auto">{items.slice().reverse().map(r=><div key={r.at+"-"+r.transport} className="flex flex-wrap items-center justify-between gap-2 border-b border-[#6E6E6E]/30 py-2 text-xs">
++    <time>{new Date(r.at*1000).toLocaleString(bi("fa-IR","en-GB"))}</time><bdi dir="ltr">{r.transport.toUpperCase()} · {r.pool||1}</bdi><bdi dir="ltr" className="font-mono">{(r.kbps/1000).toFixed(2)} Mbps</bdi>
++  </div>)}</div>
++  {!items.length&&<p className="text-xs">{bi("هنوز نمونه‌ای ذخیره نشده است.","No Samples Yet.")}</p>}
++  {data.count>8&&<Button size="sm" variant="ghost" onClick={()=>setExpand(!expand)}>{expand?bi("آخرین ۸ نمونه","Last 8"):bi("نمایش همه","Show All")}</Button>}
++ </section>
++}
++
++export function ReleasesPanel({nodes,releases,installer,refresh}:{nodes:Host[];releases:Releases;installer:string}&Refresh){
++ const bi=useBi()
++ const labels:Record<string,string>={pending:bi("در صف","Pending"),applied:bi("اعمال شد","Applied"),restored:bi("بازگردانی شد","Restored"),failed:bi("ناموفق","Failed"),expired:bi("منقضی شد","Expired")}
++ return <div className="space-y-3 border-t border-[#6E6E6E]/30 pt-4">
++  <strong>{bi("ارتقا و بازگشت عامل","Agent Upgrade And Rollback")}</strong>
++  <p>{bi("روی لینوکس با systemd، یک بار دستور آماده‌سازی را روی نود دارای کنترلر ۰٫۶ اجرا کنید. گذر فقط بین فایل‌های موجود همان نود انتخاب می‌کند. تغییر نسخه کنترلر را دوباره راه‌اندازی می‌کند.","Run Staging Once On A Linux Systemd Node With A 0.6 Controller. Gozar Selects Local Files Only. Switching Restarts The Controller.")}</p>
++  <CopyableField label={bi("آماده‌سازی بدون تغییر نسخه","Stage Without Switching")} value={installer+" -s -- --stage"}/>
++  {nodes.map(node=>{
++    const slot=releases[node.id]
++    const target=slot?.current===slot?.latest?slot?.previous:slot?.latest
++    return <div key={node.id} className="flex flex-wrap items-center justify-between gap-2"><strong>{node.name}</strong>
++     {slot?<><bdi dir="ltr" className="font-mono">{slot.current}</bdi><Badge tone={slot.online?"blue":"grey"}>{slot.online?(labels[slot.result]||bi("آماده","Ready")):bi("آفلاین","Offline")}</Badge>
++      {target&&<ConfirmAction label={(target===slot.latest?bi("ارتقا به ","Upgrade To "):bi("بازگشت به ","Rollback To "))+target} disabled={!slot.online||!!slot.target} description={bi("نشست‌های جاری ممکن است قطع شوند. در بازگشت، قابلیت‌های ۰٫۷ در دسترس نیستند.","Active Sessions May Disconnect. Rollback Disables 0.7 Features.")} run={async()=>{try{await post("/tunnels/peers/"+node.id+"/release",{current:slot.current,target});await refresh()}catch(e){toast.error(String(e))}}}/>}</>:<span className="text-xs">{bi("آماده‌سازی نشده","Not Staged")}</span>}
++    </div>
++  })}
++ </div>
++}
++
++export function ImportPanel({nodes,refresh,done}:{nodes:Host[];done:()=>void}&Refresh){
++ const bi=useBi()
++ const [first,setFirst]=useState(nodes[0]?.id??"")
++ const [second,setSecond]=useState(nodes[1]?.id??"")
++ const [rows,setRows]=useState<Awaited<ReturnType<typeof drafts>>>([])
++ const [error,setError]=useState<string|null>(null)
++ const [busy,setBusy]=useState(false)
++ const options=nodes.map(n=>({value:n.id,label:n.name}))
++ async function preview(raw:string){
++  setRows([]);setError(null);setBusy(true)
++  try{setRows(await drafts(raw,first,second))}
++  catch{setError(bi("لینک، آدرس شنونده یا نگاشت معتبر نیست. فقط لینک‌های مستقیم و معکوس با مقصد محلی پذیرفته می‌شوند.","Check Links, Listener IP And Mappings. Only Direct Or Reverse Links With Local Targets Are Supported."))}
++  finally{setBusy(false)}
++ }
++ return <div className="space-y-4 text-sm">
++  <p className="leading-6">{bi("تا ۳۲ لینک نسخهٔ ۱ یا ۲ را یکجا کپی و در کادر زیر جای‌گذاری کنید. مرورگر لینک‌ها را محلی می‌خواند. فقط تنظیمات پورت به صورت غیرفعال در گذر ذخیره می‌شود. توکن قدیمی ارسال نمی‌شود.","Paste Up To 32 V1 Or V2 Links Together. Links Are Decoded Locally. Only Disabled Port Settings Are Saved. Existing Tokens Stay In The Browser.")}</p>
++  <p>{bi("نود ورودی","Ingress Node")}</p><AppSelect options={options} value={first} onValueChange={x=>{setFirst(x);setRows([])}}/>
++  <p>{bi("نود مقصد","Exit Node")}</p><AppSelect options={options} value={second} onValueChange={x=>{setSecond(x);setRows([])}}/>
++  <Input type="password" dir="ltr" value="" readOnly autoComplete="off" disabled={busy||first===second} placeholder="backpack://…" onPaste={e=>{e.preventDefault();void preview(e.clipboardData.getData("text/plain"))}}/>
++  <InlineAlert message={error}/>
++  {rows.map((row,i)=><div key={i} className="space-y-2 border-t border-[#6E6E6E]/30 py-3"><strong>{row.name}</strong> · {row.reverse?bi("معکوس","Reverse"):bi("مستقیم","Direct")}<div dir="ltr" className="break-all font-mono text-xs">{row.endpoints[0]} · {row.maps.map(m=>(m.udp?"UDP ":"TCP ")+m.listen+" → "+m.target).join(", ")}</div></div>)}
++  <Button disabled={!rows.length||busy||rows.some(r=>r.ingress!==first||r.exit!==second)} onClick={async()=>{setBusy(true);try{await post("/tunnels/import",rows);await refresh();done();toast.success(bi("پیش‌نویس‌ها ذخیره شدند","Drafts Saved"))}catch(e){setError(String(e))}finally{setBusy(false)}}}>{bi("ذخیرهٔ غیرفعال","Save Disabled")} ({rows.length})</Button>
++ </div>
++}
+diff --git a/web/src/lib/tunnel-import.ts b/web/src/lib/tunnel-import.ts
+new file mode 100644
+--- /dev/null
++++ b/web/src/lib/tunnel-import.ts
+@@ -0,0 +1,133 @@
++type Link = { k?:string; f?:string; n?:string; t?:string; tr?:string; p?:string; h?:string; ka?:string; po?:string; u?:boolean; uo?:boolean }
++const words = "reverse direct iran kharej tcp tcpmux stealth pck ws wss wsmux wssmux kcp quic udp xdi sni spoof gre balance turbo aggressive throughput ip6gre stealth+ shadow scrap".split(" ")
++const text=new TextDecoder("utf-8",{fatal:true})
++function requireValid(value:unknown):asserts value {
++  if(!value)throw new Error("Invalid BackPack Link")
++}
++function compact(bytes:Uint8Array):Link{
++  const body=bytes.subarray(0,-3)
++  let crc=-1
++  for(const byte of body){
++    crc^=byte
++    for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)
++  }
++  requireValid(body.length>0&&((~crc)&0xffffff)===bytes.slice(-3).reduce((a,b)=>a*256+b,0))
++  let pos=0
++  function take(n:number){
++    requireValid(n>=0 && pos+n<=body.length)
++    pos+=n
++    return body.subarray(pos-n,pos)
++  }
++  const byte=()=>take(1)[0]!
++  function number(){
++    let result=0
++    for(let i=0;i<10;i++){
++      const b=byte()
++      requireValid(i<9||b<2)
++      result+=(b&127)*2**(7*i)
++      if(b<128)return result
++    }
++    throw new Error("Invalid Number")
++  }
++  function string(){
++    switch(byte()){
++      case 0:return text.decode(take(number()))
++      case 1:{const word=words[byte()];requireValid(word);return word}
++      case 2:return take(4).join(".")
++      case 3:return String(number())
++      case 4:{
++        const n=byte()
++        requireValid(n>0)
++        const max=62n**BigInt(n)
++        const value=take(Math.ceil(max.toString(2).length/8)).reduce((acc,b)=>acc*256n+BigInt(b),0n)
++        requireValid(value<max)
++        let result="", v=value
++        const dict="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
++        for(let i=0;i<n;i++){result=dict[Number(v%62n)]+result;v/=62n}
++        return result
++      }
++      default:throw new Error("Unknown Field")
++    }
++  }
++  const link:Link={}
++  const seen=new Set<number>()
++  const keys:Record<number,string>={0:"k",1:"f",2:"n",3:"t",4:"tr",7:"p",8:"h",10:"po",66:"ka"}
++  while(pos<body.length){
++    const id=byte()
++    requireValid(id<=66&&!seen.has(id))
++    seen.add(id)
++    if(id===11)link.u=true
++    else if(id===54)link.uo=true
++    else if([12,13,16,17,18,19,20,29,31,32,34,46,48,49,50,60].includes(id))number()
++    else if(id===21)requireValid(byte()<=1)
++    else if([26,27,28,53,56,61].includes(id))continue
++    else if(id===30||id===33){
++      const size=number()
++      requireValid(size<=64)
++      for(let i=0;i<size;i++)string()
++    }else{
++      const data=string()
++      if(keys[id])Object.assign(link,{[keys[id]]:data})
++    }
++  }
++  return link
++}
++async function decode(raw:string):Promise<Link>{
++  requireValid(raw.length<=98304)
++  const match=/^backpack:\/\/([12])\.([A-Za-z0-9_-]+)$/.exec(raw)
++  requireValid(match)
++  const bytes=Uint8Array.from(atob(match[2]!.replaceAll("-","+").replaceAll("_","/")),x=>x.charCodeAt(0))
++  requireValid(bytes.length<=65536)
++  if(match[1]==="2")return compact(bytes)
++  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).getReader()
++  const dest=new Uint8Array(65536)
++  let n=0
++  try{
++    while(true){
++      const {done,value}=await reader.read()
++      if(done)break
++      requireValid(n+value.length<=dest.length)
++      dest.set(value,n)
++      n+=value.length
++    }
++  }finally{await reader.cancel()}
++  return JSON.parse(text.decode(dest.subarray(0,n)))
++}
++function range(raw:string){
++  requireValid(/^\d{1,5}(-\d{1,5})?$/.test(raw))
++  const [a,b]=raw.split("-").map(Number)
++  const start=a!, end=b??start
++  requireValid(start>0&&end<=65535&&end>=start&&end-start<32)
++  return Array.from({length:end-start+1},(_,i)=>start+i)
++}
++export async function drafts(raw:string,ingress:string,exit:string){
++  requireValid(ingress&&exit&&ingress!==exit&&raw.length<=1048576)
++  const lines=raw.trim().split(/\s+/)
++  requireValid(lines.length>0&&lines.length<=32)
++  const result=[]
++  for(const line of lines){
++    const l=await decode(line)
++    const reverse=l.k==="reverse"
++    requireValid((reverse||l.k==="direct")&&(!reverse||l.t)&&l.tr&&typeof l.po==="string"&&l.po.length<=2048)
++    const ip=reverse?(l.f==="iran"?l.h:undefined):(l.f==="kharej"?l.h:l.ka)
++    requireValid(typeof ip==="string"&&/^[a-fA-F0-9.:]+$/.test(ip)&&/^\d{1,5}$/.test(l.p??"")&&Number(l.p)>0&&Number(l.p)<65536)
++    const maps=[]
++    for(const spec of l.po.split(",")){
++      const parts=spec.trim().split("=")
++      requireValid(parts.length<=2)
++      const src=range(parts[0]!.trim())
++      const dst=parts.length===2?range(parts[1]!.trim().replace(/^127\.0\.0\.1:/,"")):src
++      requireValid(dst.length===1||src.length===dst.length)
++      for(const [i,listen] of src.entries()){
++        const target=dst[i%dst.length]!
++        if(!l.uo)maps.push({listen,target,udp:false})
++        if(l.u||l.uo)maps.push({listen,target,udp:true})
++        requireValid(maps.length<=32)
++      }
++    }
++    requireValid(maps.length)
++    const name=typeof l.n==="string"&&/^[a-zA-Z0-9.-]{1,48}$/.test(l.n)?l.n:"BP-"+l.p
++    result.push({name,ingress,exit,enabled:false,reverse,transport:"auto",endpoints:[(ip.includes(":")?"["+ip+"]":ip)+":"+l.p],maps})
++  }
++  return result
++}

@@ -1,0 +1,27 @@
+[Unit]
+Description=Thehole Tunnel Gozar Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=thehole-tunnel-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/thehole-tunnel-agent
+LoadCredential=edge:/etc/thehole-tunnel/node.key
+EnvironmentFile=/etc/thehole-tunnel/agent.env
+ExecStart=/usr/local/bin/thehole-tunnel agent --panel ${PANEL} --key-file ${CREDENTIALS_DIRECTORY}/edge $POLICY
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

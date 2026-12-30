@@ -1,0 +1,26 @@
+[Unit]
+Description=Thehole Tunnel %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=thehole-tunnel-%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/thehole-tunnel-%i
+LoadCredential=config:/etc/thehole-tunnel/%i.json
+ExecStart=/usr/local/bin/thehole-tunnel run ${CREDENTIALS_DIRECTORY}/config
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

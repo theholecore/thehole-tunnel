@@ -1,0 +1,10 @@
+[Unit]
+Description=Check locally approved TheHole versions
+
+[Timer]
+OnActiveSec=15
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
