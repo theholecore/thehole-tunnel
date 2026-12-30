@@ -52,10 +52,6 @@ impl Check {
     pub fn fail(name: &str, detail: impl Into<String>) -> Self {
         Self::new(name, Status::Fail, detail)
     }
-
-    pub fn skipped(name: &str, detail: impl Into<String>) -> Self {
-        Self::new(name, Status::Skipped, detail)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,18 +155,18 @@ pub async fn probe_endpoint(addr: SocketAddr, timeout: Duration) -> Check {
     }
 }
 
-pub async fn measure_tcp(
+async fn measure_tcp_with_detail(
     target: &str,
     attempts: u32,
     timeout: Duration,
-) -> anyhow::Result<PathReport> {
+) -> anyhow::Result<(PathReport, String)> {
     if target.trim().is_empty() {
         anyhow::bail!("target must not be empty");
     }
     if attempts == 0 || attempts > 60 {
         anyhow::bail!("attempts must be between 1 and 60");
     }
-    let mut resolved = tokio::time::timeout(timeout, lookup_host(target))
+    let resolved: Vec<SocketAddr> = tokio::time::timeout(timeout, lookup_host(target))
         .await
         .map_err(|_| {
             anyhow::anyhow!(
@@ -178,20 +174,33 @@ pub async fn measure_tcp(
                 timeout.as_millis()
             )
         })?
-        .map_err(|error| anyhow::anyhow!("{target}: resolution failed: {error}"))?;
-    let addr = resolved
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("{target}: resolved to no addresses"))?;
+        .map_err(|error| anyhow::anyhow!("{target}: resolution failed: {error}"))?
+        .collect();
+    if resolved.is_empty() {
+        anyhow::bail!("{target}: resolved to no addresses");
+    }
     let mut rtts = Vec::with_capacity(attempts as usize);
+    let mut last_error: Option<String> = None;
     for _ in 0..attempts {
-        let started = Instant::now();
-        match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
-                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-                drop(stream);
-                rtts.push(elapsed_ms);
+        for addr in &resolved {
+            let started = Instant::now();
+            match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => {
+                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    drop(stream);
+                    rtts.push(elapsed_ms);
+                    break;
+                }
+                Ok(Err(error)) => {
+                    last_error = Some(format!("{addr}: {error}"));
+                }
+                Err(_) => {
+                    last_error = Some(format!(
+                        "{addr}: timed out after {} ms",
+                        timeout.as_millis()
+                    ));
+                }
             }
-            Ok(Err(_)) | Err(_) => {}
         }
     }
     let succeeded = rtts.len() as u32;
@@ -206,17 +215,38 @@ pub async fn measure_tcp(
         let total: f64 = rtts.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum();
         Some(total / (rtts.len() - 1) as f64)
     };
-    Ok(PathReport {
-        target: target.to_string(),
-        attempts,
-        succeeded,
-        failed: attempts - succeeded,
-        mean_ms,
-        jitter_ms,
-    })
+    let resolved_text = resolved
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detail = match last_error {
+        Some(error) => format!("resolved to {resolved_text}; last error: {error}"),
+        None => format!("resolved to {resolved_text}"),
+    };
+    Ok((
+        PathReport {
+            target: target.to_string(),
+            attempts,
+            succeeded,
+            failed: attempts - succeeded,
+            mean_ms,
+            jitter_ms,
+        },
+        detail,
+    ))
 }
 
-fn config_error_detail(error: &anyhow::Error) -> String {
+pub async fn measure_tcp(
+    target: &str,
+    attempts: u32,
+    timeout: Duration,
+) -> anyhow::Result<PathReport> {
+    Ok(measure_tcp_with_detail(target, attempts, timeout).await?.0)
+}
+
+fn config_error_detail(path: &std::path::Path, error: &anyhow::Error) -> String {
+    let location = path.display();
     match error.downcast_ref::<serde_json::Error>() {
         Some(parse) => {
             let kind = match parse.classify() {
@@ -226,12 +256,12 @@ fn config_error_detail(error: &anyhow::Error) -> String {
                 serde_json::error::Category::Eof => "unexpected end",
             };
             format!(
-                "invalid configuration file ({kind} error at line {}, column {})",
+                "{location}: invalid configuration file ({kind} error at line {}, column {})",
                 parse.line(),
                 parse.column()
             )
         }
-        None => error.to_string(),
+        None => format!("{location}: {error}"),
     }
 }
 
@@ -249,6 +279,16 @@ pub async fn run(
         ));
         return report;
     }
+    if timeout < Duration::from_millis(1) || timeout > Duration::from_millis(60_000) {
+        report.checks.push(Check::fail(
+            "arguments",
+            format!(
+                "timeout must be between 1 and 60000 ms (got {} ms)",
+                timeout.as_millis()
+            ),
+        ));
+        return report;
+    }
     if let Some(path) = file {
         match crate::load(path.to_path_buf()) {
             Ok(file) => {
@@ -261,27 +301,24 @@ pub async fn run(
             }
             Err(error) => report
                 .checks
-                .push(Check::fail("config", config_error_detail(&error))),
+                .push(Check::fail("config", config_error_detail(path, &error))),
         }
     }
     if let Some(target) = target {
-        match measure_tcp(target, attempts, timeout).await {
-            Ok(path) => {
-                let status = if path.failed == 0 {
-                    Status::Ok
+        match measure_tcp_with_detail(target, attempts, timeout).await {
+            Ok((path, detail)) => {
+                let check_detail = format!(
+                    "{}: {}/{} attempts succeeded ({detail})",
+                    path.target, path.succeeded, path.attempts
+                );
+                let check = if path.failed == 0 {
+                    Check::ok("target", check_detail)
                 } else if path.succeeded == 0 {
-                    Status::Fail
+                    Check::fail("target", check_detail)
                 } else {
-                    Status::Warn
+                    Check::warn("target", check_detail)
                 };
-                report.checks.push(Check::new(
-                    "target",
-                    status,
-                    format!(
-                        "{}: {}/{} attempts succeeded",
-                        path.target, path.succeeded, path.attempts
-                    ),
-                ));
+                report.checks.push(check);
                 report.path = Some(path);
             }
             Err(error) => report.checks.push(Check::fail("target", error.to_string())),
@@ -322,6 +359,20 @@ mod tests {
         let mut report = Report::new();
         report.checks.push(Check::fail("config", "bad json"));
         assert!(report.has_failure());
+    }
+
+    #[test]
+    fn has_failure_only_for_fail_status() {
+        for (status, expected) in [
+            (Status::Ok, false),
+            (Status::Warn, false),
+            (Status::Fail, true),
+            (Status::Skipped, false),
+        ] {
+            let mut report = Report::new();
+            report.checks.push(Check::new("check", status, "detail"));
+            assert_eq!(report.has_failure(), expected, "status {status:?}");
+        }
     }
 
     #[test]
@@ -389,6 +440,13 @@ mod tests {
     fn valid_file_has_no_failed_checks() -> Result<()> {
         let checks = super::check_file(&test_file()?);
         assert!(checks.iter().all(|check| check.status != Status::Fail));
+        for name in ["plan", "identity"] {
+            let check = checks
+                .iter()
+                .find(|check| check.name == name)
+                .ok_or_else(|| anyhow::anyhow!("{name} check missing"))?;
+            assert_eq!(check.status, Status::Ok);
+        }
         Ok(())
     }
 
@@ -487,6 +545,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hostname_target_tries_all_resolved_addresses() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let target = format!("localhost:{}", addr.port());
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host(&target).await?.collect();
+        if !resolved.iter().any(SocketAddr::is_ipv4) {
+            return Ok(());
+        }
+        let _ = tokio::spawn(async move {
+            for _ in 0..2 {
+                let _ = listener.accept().await;
+            }
+        });
+        let report = super::run(
+            None,
+            Some(&target),
+            2,
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(report.path.as_ref().map(|path| path.succeeded), Some(2));
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "target")
+            .ok_or_else(|| anyhow::anyhow!("target check missing"))?;
+        assert_eq!(check.status, Status::Ok);
+        assert!(check.detail.contains(&addr.to_string()));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn endpoint_probe_reports_reachability() -> Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -547,6 +637,12 @@ mod tests {
         let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(500)).await;
         assert_eq!(report.tunnel_id, Some(file.plan.id));
         assert!(!report.has_failure());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "endpoint" && check.status == Status::Ok)
+        );
         drop(listener);
         std::fs::remove_dir_all(dir)?;
         Ok(())
@@ -560,12 +656,12 @@ mod tests {
         std::fs::write(&path, b"not json")?;
         let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(100)).await;
         assert!(report.has_failure());
-        assert!(
-            report
-                .checks
-                .iter()
-                .any(|check| check.name == "config" && check.status == Status::Fail)
-        );
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "config" && check.status == Status::Fail)
+            .ok_or_else(|| anyhow::anyhow!("config check missing"))?;
+        assert!(check.detail.contains(&path.display().to_string()));
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -578,16 +674,33 @@ mod tests {
         std::fs::write(&path, br#"{"identity":"SENTINEL_KEY"}"#)?;
         let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(100)).await;
         assert!(report.has_failure());
-        assert!(
-            report
-                .checks
-                .iter()
-                .any(|check| check.name == "config" && check.status == Status::Fail)
-        );
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "config" && check.status == Status::Fail)
+            .ok_or_else(|| anyhow::anyhow!("config check missing"))?;
+        assert!(check.detail.contains(&path.display().to_string()));
         let json = render_json(&report)?;
         let text = render_text(&report);
         assert!(!json.contains("SENTINEL_KEY"));
         assert!(!text.contains("SENTINEL_KEY"));
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_reports_missing_config_path() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("missing.json");
+        let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(100)).await;
+        assert!(report.has_failure());
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.name == "config" && check.status == Status::Fail)
+            .ok_or_else(|| anyhow::anyhow!("config check missing"))?;
+        assert!(check.detail.contains(&path.display().to_string()));
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -639,6 +752,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_rejects_out_of_range_timeout() {
+        for timeout in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(60_001),
+        ] {
+            let report = super::run(None, Some("127.0.0.1:1"), 1, timeout).await;
+            assert!(report.has_failure());
+            assert!(
+                report
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "arguments" && check.status == Status::Fail)
+            );
+            assert!(report.checks.iter().all(|check| check.name != "target"));
+        }
+    }
+
+    #[tokio::test]
     async fn run_measures_reachable_target() -> Result<()> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
@@ -675,12 +806,19 @@ mod tests {
         .await;
         assert!(report.has_failure());
         assert!(report.path.is_some());
-        assert!(
-            report
-                .checks
-                .iter()
-                .any(|check| check.name == "target" && check.status == Status::Fail)
-        );
+        let target = report
+            .checks
+            .iter()
+            .find(|check| check.name == "target")
+            .ok_or_else(|| anyhow::anyhow!("target check missing"))?;
+        assert_eq!(target.status, Status::Fail);
+        assert!(target.detail.contains(&addr.to_string()));
+        let reason = target
+            .detail
+            .split_once("last error: ")
+            .map(|(_, reason)| reason.trim())
+            .ok_or_else(|| anyhow::anyhow!("missing connect failure detail: {}", target.detail))?;
+        assert!(!reason.is_empty());
         Ok(())
     }
 }

@@ -49,7 +49,7 @@ These are the input/failure cases most likely to bite the first user; each has a
   - `pub struct PathReport { pub target: String, pub attempts: u32, pub succeeded: u32, pub failed: u32, pub mean_ms: Option<f64>, pub jitter_ms: Option<f64> }`
   - `pub struct Report { pub version: u32, pub tunnel_id: Option<Uuid>, pub checks: Vec<Check>, pub path: Option<PathReport> }`
   - `impl Report { pub fn new() -> Self; pub fn has_failure(&self) -> bool; }`
-  - `impl Check { pub fn ok(name: &str, detail: impl Into<String>) -> Self; pub fn warn(...) -> Self; pub fn fail(...) -> Self; pub fn skipped(...) -> Self; }`
+  - `impl Check { pub fn ok(name: &str, detail: impl Into<String>) -> Self; pub fn warn(...) -> Self; pub fn fail(...) -> Self; }`
   - `pub fn render_json(report: &Report) -> anyhow::Result<String>`
   - `pub fn render_text(report: &Report) -> String`
 
@@ -256,6 +256,7 @@ git commit -m "feat(doctor): validate configuration and identity"
 - Produces:
   - `pub async fn probe_endpoint(addr: SocketAddr, timeout: Duration) -> Check`
   - `pub async fn measure_tcp(target: &str, attempts: u32, timeout: Duration) -> anyhow::Result<PathReport>`
+  - A private helper (for example `measure_tcp_with_detail`) that also returns the resolved-address/last-failure detail for `run`; the `PathReport` keys stay unchanged.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -330,6 +331,8 @@ async fn endpoint_probe_reports_reachability() {
 }
 ```
 
+Also add a hostname regression test (`hostname_target_tries_all_resolved_addresses`): bind an IPv4-only `127.0.0.1:0` listener, build `localhost:<port>`, resolve it with `lookup_host`, and return early only if it has no IPv4 address; keep the listener alive, probe twice, and assert both attempts succeed and the target check detail names the IPv4 loopback address.
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test --locked doctor::tests::measures_local_tcp_listener -v`
@@ -341,10 +344,10 @@ Implement `probe_endpoint`: start an `Instant`, race `TcpStream::connect(addr)` 
 
 Implement `measure_tcp`:
 - reject `attempts == 0` or `attempts > 60` with an error; reject an empty target;
-- resolve the target once with `timeout(timeout, lookup_host(target))` and take the first address; resolution failure or timeout is an error;
-- perform `attempts` sequential `TcpStream::connect(addr)` calls, each bounded by `timeout(timeout, ...)`, recording successful RTTs in milliseconds;
+- resolve all target addresses once with `timeout(timeout, lookup_host(target))`; resolution failure, timeout, or an empty result is an error;
+- for each of `attempts` sequential attempts, try every resolved address in order with a per-address `timeout(timeout, TcpStream::connect(addr))`; stop at the first successful connect and record that attempt's RTT in milliseconds, remembering the resolved addresses and the last connect error/timeout for diagnostics;
 - set `succeeded`, `failed = attempts - succeeded`, `mean_ms` (average of successful RTTs, or `None`), and `jitter_ms` (mean absolute difference between consecutive successful RTTs, or `None` when fewer than two successes);
-- return the `PathReport` with the original target string.
+- return the `PathReport` with the original target string and unchanged keys; expose the resolved-address/last-failure detail to `run` through a private helper while `measure_tcp` keeps its public signature and delegates.
 
 `probe_endpoint` and `measure_tcp` must not use `unsafe`, prompts, or file writes.
 
@@ -422,6 +425,8 @@ async fn run_requires_an_input() {
 }
 ```
 
+Also add tests for the timeout range (`run_rejects_out_of_range_timeout`: `0` ms and `60001` ms produce a failed `arguments` check before any probe) and for a missing config path (the `config` failure detail contains the file path without asserting OS-specific wording).
+
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `cargo test --locked doctor::tests::run_reads_valid_config_and_checks_endpoints -v`
@@ -432,9 +437,9 @@ Expected: FAIL because `run` does not exist.
 Change `fn load(path: PathBuf) -> Result<File>` in `src/main.rs` to `pub(crate) fn load(...)`. Implement `run`:
 
 1. Build `Report::new()`.
-2. If `attempts` is not in `1..=60`, push a failed `arguments` check and return.
-3. If `file` is present, call `crate::load(path.to_path_buf())`; on success set `report.tunnel_id = Some(file.plan.id)`, extend with `check_file(&file)`, and for each endpoint push `probe_endpoint(endpoint, timeout).await`; on error push a failed `config` check.
-4. If `target` is present, call `measure_tcp(target, attempts, timeout).await`; on success set `report.path = Some(path_report)`, compute check status (`Ok` when `failed == 0`, `Fail` when `succeeded == 0`, otherwise `Warn`) and push a `target` check; on error push a failed `target` check.
+2. If `attempts` is not in `1..=60` or `timeout` is outside `Duration::from_millis(1)..=Duration::from_millis(60_000)`, push a failed `arguments` check and return before probing.
+3. If `file` is present, call `crate::load(path.to_path_buf())`; on success set `report.tunnel_id = Some(file.plan.id)`, extend with `check_file(&file)`, and for each endpoint push `probe_endpoint(endpoint, timeout).await`; on error push a failed `config` check whose detail includes the file path. For `serde_json::Error`, keep parser messages redacted to category plus line/column; for other errors, append the error text after the path.
+4. If `target` is present, call the detailed helper; on success set `report.path = Some(path_report)`, compute check status (`Ok` when `failed == 0`, `Fail` when `succeeded == 0`, otherwise `Warn`), and push the `target` check using `Check::ok`/`Check::fail`/`Check::warn` (not private `Check::new`). The detail includes the target, `succeeded/attempts`, the resolved addresses, and the last connect failure when present; `PathReport` keys do not change. On error push a failed `target` check.
 5. If neither input is present, push a failed `input` check.
 
 - [ ] **Step 4: Run tests to verify they pass**
@@ -513,6 +518,11 @@ fn doctor_returns_nonzero_for_bad_target() -> Result<()> {
 }
 ```
 
+Also add CLI integration coverage for `--file` and text output:
+
+- `doctor_text_reports_a_reachable_target` runs `doctor --target 127.0.0.1:<port> --attempts 1 --timeout-ms 500` without `--json` and asserts success plus `OK target:` and `PATH` text output.
+- `doctor_file_checks_paired_configuration` keeps a loopback listener alive, runs `pair --endpoint 127.0.0.1:<port> --map tcp:8080:9000 --out <temp dir>`, then runs `doctor --file <temp>/ingress.json --json --timeout-ms 500`; assert exit 0, `plan`/`identity`/`endpoint` checks are `ok`, `path` is null, and the paired private key is absent from output.
+
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `cargo test --locked --test doctor -v`
@@ -562,6 +572,8 @@ Cmd::Doctor { file, target, attempts, timeout_ms, json } => {
 
 Use plain text only; no prompts or terminal control sequences.
 
+`doctor::run` validates `--attempts` `1..=60` and `--timeout-ms` `1..=60000`; out-of-range values produce a failed `arguments` check and exit code `1`.
+
 - [ ] **Step 4: Run the integration tests**
 
 Run: `cargo test --locked --test doctor -v`
@@ -597,7 +609,7 @@ git commit -m "feat(doctor): add CLI command and exit codes"
 
 - [ ] **Step 1: Add a short section to `README.md` and `QUICKSTART.md`**
 
-Explain three facts: doctor validates `Plan`/identity, probes endpoints and optional TCP target, and never changes the active tunnel or prints private keys. Include the two command examples. Do not document unimplemented ICMP, tunnel-link probes, or automatic rollback.
+Explain three facts: with `--file` doctor validates `Plan`/identity and probes plan endpoints, while `--target` runs the TCP path probe (both may be combined); it never changes the active tunnel or prints private keys. The README must not imply config/identity checks run without `--file`. Include the two command examples and document `--attempts` `1..=60` and `--timeout-ms` `1..=60000` (default `1000`) wherever the flags are documented. Do not document unimplemented ICMP, tunnel-link probes, or automatic rollback.
 
 - [ ] **Step 2: Verify the docs mention the command**
 
