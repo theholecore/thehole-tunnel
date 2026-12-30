@@ -1,6 +1,7 @@
 mod backend;
 mod backpack;
 mod config;
+mod doctor;
 mod enroll;
 mod group;
 mod link;
