@@ -1,0 +1,1099 @@
+diff --git a/crates/didvan-server/src/routes/mod.rs b/crates/didvan-server/src/routes/mod.rs
+--- a/crates/didvan-server/src/routes/mod.rs
++++ b/crates/didvan-server/src/routes/mod.rs
+@@ -207,6 +207,8 @@
+         )
+         .route("/agent/tunnels", post(tunnels::sync))
+         .route("/tunnels", get(tunnels::list).put(tunnels::save))
++        .route("/tunnels/metrics", get(tunnels::metrics))
++        .route("/tunnels/{id}/actions", post(tunnels::action))
+         .route("/tunnels/{id}", delete(tunnels::remove))
+         .route("/tunnels/peers/{id}", delete(tunnels::forget))
+         .route("/agent/heartbeat", post(ops::agent_heartbeat))
+diff --git a/crates/didvan-server/src/routes/tunnels.rs b/crates/didvan-server/src/routes/tunnels.rs
+--- a/crates/didvan-server/src/routes/tunnels.rs
++++ b/crates/didvan-server/src/routes/tunnels.rs
+@@ -55,6 +55,12 @@
+     transport: String,
+     endpoints: Vec<SocketAddr>,
+     maps: Vec<Mapping>,
++    #[serde(default)]
++    group: String,
++    #[serde(default)]
++    priority: u8,
++    #[serde(default)]
++    compact: bool,
+ }
+ impl Tunnel {
+     fn ports(&self) -> Vec<(Uuid, u16, bool)> {
+@@ -83,10 +89,15 @@
+             return Err(bad());
+         };
+         let ports = self.ports();
+-        if self.ingress == self.exit
++        if self.group.len() > 40
++            || !self
++                .group
++                .bytes()
++                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
++            || self.ingress == self.exit
+             || self.name.trim().is_empty()
+             || self.name.len() > 128
+-            || !matches!(self.transport.as_str(), "auto" | "h2" | "quic")
++            || !matches!(self.transport.as_str(), "auto" | "h2" | "quic" | "wss")
+             || self.endpoints.len() > 4
+             || first.port() == 0
+             || self.endpoints.iter().any(|e| {
+@@ -100,7 +111,7 @@
+                 !m.valid_pool(first.port(), self.reverse)
+                     || m.target == 0
+                     || m.listen == 0
+-                    || (m.udp && self.transport != "quic")
++                    || (m.udp && !self.group.is_empty())
+                     || (if self.reverse { m.listen } else { m.target }) == first.port()
+             })
+             || ports.iter().collect::<HashSet<_>>().len() != ports.len()
+@@ -176,13 +187,32 @@
+             return Err(ApiError::Conflict("node tunnel limit".into()));
+         }
+     }
+-    let used: HashSet<_> = rows
+-        .iter()
+-        .filter(|r| r.enabled && r.id != t.id)
+-        .flat_map(Tunnel::ports)
+-        .collect();
+-    if t.enabled && t.ports().iter().any(|p| used.contains(p)) {
+-        return Err(ApiError::Conflict("another tunnel uses this port".into()));
++    if t.enabled {
++        for other in rows.iter().filter(|r| r.enabled && r.id != t.id) {
++            let shared =
++                !t.group.is_empty() && t.group == other.group && t.ingress == other.ingress;
++            if shared
++                && (t.exit == other.exit
++                    || !t
++                        .maps
++                        .iter()
++                        .map(|m| m.listen)
++                        .eq(other.maps.iter().map(|m| m.listen)))
++            {
++                return Err(ApiError::Conflict(
++                    "group members need distinct exits and identical ordered TCP listen ports"
++                        .into(),
++                ));
++            }
++            let used = other.ports();
++            for (i, p) in t.ports().iter().enumerate() {
++                if let Some(j) = used.iter().position(|q| q == p)
++                    && !(shared && i < t.maps.len() && j < other.maps.len())
++                {
++                    return Err(ApiError::Conflict("another tunnel uses this port".into()));
++                }
++            }
++        }
+     }
+     if t.id.is_nil() {
+         t.id = Uuid::new_v4();
+@@ -234,20 +264,28 @@
+     auth: AuthContext,
+ ) -> Result<Json<Value>, ApiError> {
+     auth.require_role(AdminRole::SuperAdmin)?;
+-    let rows: Vec<(String, String, i64)> =
+-        sqlx::query_as("SELECT node_id,reports,seen FROM tunnel_peers")
++    let rows: Vec<(String, String, i64, i64)> =
++        sqlx::query_as("SELECT node_id,reports,seen,protocol FROM tunnel_peers")
+             .fetch_all(state.db.pool())
+             .await
+             .map_err(DbError::from)?;
+     let peers: Vec<_> = rows
+         .into_iter()
+-        .map(|(node_id, raw, seen)| {
++        .map(|(node_id, raw, seen,protocol)| {
+             let reports: Vec<Report> = serde_json::from_str(&raw).unwrap_or_default();
+-            json!({"node":node_id,"online":Utc::now().timestamp()-seen<20,"reports":reports})
++            json!({"node":node_id,"protocol":protocol,"online":Utc::now().timestamp()-seen<20,"reports":reports})
++        })
++        .collect();
++    let readings: HashMap<_, _> = checks(&state, None)
++        .await?
++        .into_iter()
++        .map(|(key, (probe, doc))| {
++            let obs: Observation = serde_json::from_str(&doc).unwrap_or_default();
++            (key, json!({"probe":probe,"watch":obs}))
+         })
+         .collect();
+     Ok(Json(
+-        json!({"peers":peers,"tunnels":load(&state,None).await?}),
++        json!({"peers":peers,"tunnels":load(&state,None).await?,"checks":readings,"now":Utc::now().timestamp()}),
+     ))
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -257,6 +295,7 @@
+     Waiting,
+     Quic,
+     H2,
++    Wss,
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -282,6 +321,22 @@
+     failovers: u64,
+     #[serde(default)]
+     cooling: usize,
++    #[serde(default)]
++    checked: u64,
++    #[serde(default)]
++    kbps: u64,
++    #[serde(default)]
++    p95_us: u64,
++    #[serde(default)]
++    switches: u64,
++    #[serde(default)]
++    drops: u64,
++    #[serde(default)]
++    selected: bool,
++    #[serde(default)]
++    compact: bool,
++    rss_kib: Option<u64>,
++    fds: Option<u64>,
+ }
+ #[derive(Debug, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -296,7 +351,14 @@
+     auth: AuthContext,
+     Json(h): Json<Heartbeat>,
+ ) -> Result<impl axum::response::IntoResponse, ApiError> {
+-    let v2 = headers.get("x-tunnel-version").is_some_and(|s| s == "2");
++    let version = match headers
++        .get("x-tunnel-version")
++        .and_then(|v| v.to_str().ok())
++    {
++        Some("3") => 3i64,
++        Some("2") => 2,
++        _ => 1,
++    };
+     let ip = super::auth::client_ip_addr(&headers, peer);
+     let id = super::ops::agent_node(&state, &auth, ip).await?.id;
+     let cert = STANDARD
+@@ -308,25 +370,334 @@
+     {
+         return Err(ApiError::BadRequest("invalid identity or report".into()));
+     }
+-    let result=sqlx::query("INSERT INTO tunnel_peers(node_id,cert,reports,seen) VALUES(?1,?2,?3,?4) ON CONFLICT(node_id) DO UPDATE SET reports=excluded.reports,seen=excluded.seen WHERE tunnel_peers.cert=excluded.cert")
+-        .bind(id.to_string()).bind(&h.cert).bind(json!(h.reports).to_string()).bind(Utc::now().timestamp())
++    let result=sqlx::query("INSERT INTO tunnel_peers(node_id,cert,reports,seen,protocol) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(node_id) DO UPDATE SET reports=excluded.reports,seen=excluded.seen,protocol=excluded.protocol WHERE tunnel_peers.cert=excluded.cert")
++        .bind(id.to_string()).bind(&h.cert).bind(json!(h.reports).to_string()).bind(Utc::now().timestamp()).bind(version)
+         .execute(state.db.pool()).await.map_err(|_|ApiError::Conflict("identity already assigned".into()))?;
+     if result.rows_affected() != 1 {
+         return Err(ApiError::Conflict("pinned identity mismatch".into()));
+     }
+     let certs:HashMap<String,String>=sqlx::query_as("SELECT node_id,cert FROM tunnel_peers WHERE node_id IN (SELECT ingress FROM tunnels WHERE exit_node=?1 UNION SELECT exit_node FROM tunnels WHERE ingress=?1)")
+         .bind(id.to_string()).fetch_all(state.db.pool()).await.map_err(DbError::from)?.into_iter().collect();
++    let records = if version == 3 {
++        checks(&state, Some(id)).await?
++    } else {
++        HashMap::new()
++    };
+     let mut plans = Vec::new();
+-    for t in load(&state, Some(id))
+-        .await?
+-        .into_iter()
+-        .filter(|t| t.enabled && (v2 || t.maps.iter().all(|m| m.backups.is_empty())))
+-    {
++    for t in load(&state, Some(id)).await?.into_iter().filter(|t| {
++        t.enabled
++            && (version >= 2 || t.maps.iter().all(|m| m.backups.is_empty()))
++            && (version == 3
++                || (t.group.is_empty()
++                    && !t.compact
++                    && t.transport != "wss"
++                    && (t.transport == "quic" || t.maps.iter().all(|m| !m.udp))))
++    }) {
+         let ingress = t.ingress == id;
+         let other = if ingress { t.exit } else { t.ingress };
+         if let Some(cert) = certs.get(&other.to_string()) {
+-            plans.push(json!({"id":t.id,"revision":t.revision,"ingress":ingress,"peer_cert":cert,"maps":t.maps,"reverse":t.reverse,"transport":t.transport,"endpoints":t.endpoints}));
+-        }
+-    }
+-    Ok(([("x-tunnel-version", "2")], Json(plans)))
+-}
++            let mut plan = json!({"id":t.id,"revision":t.revision,"ingress":ingress,"peer_cert":cert,"maps":t.maps,"reverse":t.reverse,"transport":t.transport,"endpoints":t.endpoints});
++            if version == 3 {
++                plan["group"] = json!(t.group);
++                plan["priority"] = json!(t.priority);
++                plan["compact"] = json!(t.compact);
++                if ingress {
++                    plan["probe"] = json!(monitor(&state, &t, &records, &h.reports).await?);
++                }
++            }
++            plans.push(plan);
++        }
++    }
++    Ok((
++        [("x-tunnel-version", if version == 3 { "3" } else { "2" })],
++        Json(plans),
++    ))
++}
++const DURATION: i64 = 72 * 3600;
++
++#[derive(Default, Serialize, Deserialize)]
++#[serde(default)]
++struct Observation {
++    start: i64,
++    stop: i64,
++    last: i64,
++    covered: i64,
++    healthy: i64,
++    samples: u64,
++    peak_rtt_us: u64,
++    peak_active: u64,
++    start_rss: u64,
++    peak_rss: u64,
++    end_rss: u64,
++    peak_fd: u64,
++    end_fd: u64,
++    offline_events: u64,
++    last_up: bool,
++    last_drops: u64,
++}
++
++impl Observation {
++    fn open(&self, now: i64) -> bool {
++        self.start > 0 && self.stop == 0 && now < self.start + DURATION
++    }
++    fn sample(&mut self, now: i64, r: &Report) -> bool {
++        if !self.open(now)
++            || now <= self.last
++            || (self.last != 0
++                && now - self.last < 10
++                && r.drops == self.last_drops
++                && self.last_up == r.online())
++        {
++            return false;
++        }
++        let up = r.online();
++        if self.last != 0 {
++            let elapsed = now - self.last;
++            if elapsed <= 20 {
++                self.covered += elapsed;
++                if up && self.last_up && self.last_drops == r.drops {
++                    self.healthy += elapsed;
++                }
++            }
++            let observed = r.drops.saturating_sub(self.last_drops);
++            let broken = self.last_up && (!up || elapsed > 20 || r.drops < self.last_drops);
++            self.offline_events = self
++                .offline_events
++                .saturating_add(observed.max(u64::from(broken)));
++        }
++        self.last_drops = r.drops;
++        self.samples += 1;
++        self.last = now;
++        self.last_up = up;
++        self.peak_rtt_us = self.peak_rtt_us.max(r.rtt_us);
++        self.peak_active = self.peak_active.max(r.active);
++        if let Some(v) = r.rss_kib {
++            if self.start_rss == 0 {
++                self.start_rss = v;
++            }
++            self.peak_rss = self.peak_rss.max(v);
++            self.end_rss = v;
++        }
++        if let Some(v) = r.fds {
++            self.peak_fd = self.peak_fd.max(v);
++            self.end_fd = v;
++        }
++        true
++    }
++}
++
++impl Report {
++    fn online(&self) -> bool {
++        matches!(self.status, Status::Quic | Status::H2 | Status::Wss)
++    }
++}
++
++#[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Action {
++    action: String,
++    revision: Uuid,
++}
++
++pub async fn action(
++    State(state): State<AppState>,
++    auth: AuthContext,
++    Path(id): Path<Uuid>,
++    Json(body): Json<Action>,
++) -> Result<Json<Value>, ApiError> {
++    auth.require_role(AdminRole::SuperAdmin)?;
++    let _guard = state.config_lock.lock().await;
++    let tunnel = load(&state, None)
++        .await?
++        .into_iter()
++        .find(|t| t.id == id && t.revision == body.revision && t.enabled)
++        .ok_or_else(|| ApiError::Conflict("enable and refresh the tunnel".into()))?;
++    let now = Utc::now().timestamp();
++    let count: i64 = sqlx::query_scalar(
++        "SELECT COUNT(*) FROM tunnel_peers WHERE node_id IN (?1,?2) AND protocol>=3 AND seen>?3",
++    )
++    .bind(tunnel.ingress.to_string())
++    .bind(tunnel.exit.to_string())
++    .bind(now - 20)
++    .fetch_one(state.db.pool())
++    .await
++    .map_err(DbError::from)?;
++    if count != 2 && body.action != "stop" {
++        return Err(ApiError::Conflict(
++            "both agents must be online and at version 0.3 or later".into(),
++        ));
++    }
++    let rev = tunnel.revision.to_string();
++    let mut tx = state.db.pool().begin().await.map_err(DbError::from)?;
++    sqlx::query("INSERT INTO tunnel_checks(tunnel_id,revision) VALUES(?1,?2) ON CONFLICT(tunnel_id) DO UPDATE SET revision=excluded.revision,probe=0,observation='{}' WHERE tunnel_checks.revision<>excluded.revision")
++        .bind(id.to_string()).bind(&rev).execute(&mut *tx).await.map_err(DbError::from)?;
++    let (mut probe, doc): (i64, String) =
++        sqlx::query_as("SELECT probe,observation FROM tunnel_checks WHERE tunnel_id=?1")
++            .bind(id.to_string())
++            .fetch_one(&mut *tx)
++            .await
++            .map_err(DbError::from)?;
++    let mut obs: Observation = serde_json::from_str(&doc).unwrap_or_default();
++    match body.action.as_str() {
++        "probe" if now - probe >= 30 => probe = now,
++        "start" if !obs.open(now) => {
++            obs = Observation {
++                start: now,
++                ..Observation::default()
++            }
++        }
++        "stop" if obs.open(now) => obs.stop = now,
++        _ => {
++            return Err(ApiError::Conflict(
++                "action unavailable or test already requested within 30 seconds".into(),
++            ));
++        }
++    }
++    sqlx::query("UPDATE tunnel_checks SET probe=?1,observation=?2 WHERE tunnel_id=?3")
++        .bind(probe)
++        .bind(json!(obs).to_string())
++        .bind(id.to_string())
++        .execute(&mut *tx)
++        .await
++        .map_err(DbError::from)?;
++    tx.commit().await.map_err(DbError::from)?;
++    audit(&state, &auth, &format!("tunnel.{}", body.action), id).await?;
++    Ok(Json(json!({"probe":probe,"watch":obs})))
++}
++
++type Checks = HashMap<String, (i64, String)>;
++async fn checks(state: &AppState, node: Option<Uuid>) -> Result<Checks, ApiError> {
++    let rows:Vec<(String,i64,String)>=sqlx::query_as("SELECT c.tunnel_id,c.probe,c.observation FROM tunnel_checks c JOIN tunnels t ON t.id=c.tunnel_id WHERE (?1 IS NULL OR t.ingress=?1) AND c.revision=json_extract(t.doc,'$.revision')")
++        .bind(node.map(|n|n.to_string())).fetch_all(state.db.pool()).await.map_err(DbError::from)?;
++    Ok(rows
++        .into_iter()
++        .map(|(id, probe, doc)| (id, (probe, doc)))
++        .collect())
++}
++
++async fn monitor(
++    state: &AppState,
++    t: &Tunnel,
++    records: &Checks,
++    reports: &[Report],
++) -> Result<i64, ApiError> {
++    let Some((probe, doc)) = records.get(&t.id.to_string()) else {
++        return Ok(0);
++    };
++    let now = Utc::now().timestamp();
++    let mut obs: Observation = serde_json::from_str(doc).unwrap_or_default();
++    if let Some(r) = reports
++        .iter()
++        .find(|r| r.id == t.id && r.revision == t.revision)
++        && obs.sample(now, r)
++    {
++        sqlx::query("UPDATE tunnel_checks SET observation=?1 WHERE tunnel_id=?2 AND revision=?3 AND observation=?4")
++            .bind(json!(obs).to_string()).bind(t.id.to_string()).bind(t.revision.to_string()).bind(doc)
++            .execute(state.db.pool()).await.map_err(DbError::from)?;
++    }
++    Ok(if *probe > 0 && (0..60).contains(&(now - *probe)) {
++        *probe
++    } else {
++        0
++    })
++}
++
++pub async fn metrics(
++    State(state): State<AppState>,
++    auth: AuthContext,
++) -> Result<impl axum::response::IntoResponse, ApiError> {
++    use std::fmt::Write;
++    if auth.scope.as_deref() == Some("read_only") && auth.edge.is_none() {
++        auth.require_permission(&state, "monitoring", false).await?;
++    } else {
++        auth.require_role(AdminRole::SuperAdmin)?;
++    }
++    let now = Utc::now().timestamp();
++    let rows: Vec<(String, String)> =
++        sqlx::query_as("SELECT node_id,reports FROM tunnel_peers WHERE seen>?1")
++            .bind(now - 20)
++            .fetch_all(state.db.pool())
++            .await
++            .map_err(DbError::from)?;
++    let mut reports = HashMap::new();
++    for (node, raw) in rows {
++        for r in serde_json::from_str::<Vec<Report>>(&raw).unwrap_or_default() {
++            reports.insert((node.clone(), r.id, r.revision), r);
++        }
++    }
++    let mut families = std::collections::BTreeMap::<&str, String>::new();
++    for t in load(&state, None).await?.into_iter().filter(|t| t.enabled) {
++        for (role, node) in [("ingress", t.ingress), ("exit", t.exit)] {
++            let sample = reports.get(&(node.to_string(), t.id, t.revision));
++            let mut metric = |key: &'static str, v: u64| {
++                let _ = writeln!(
++                    families.entry(key).or_default(),
++                    "thehole_{key}{{tunnel=\"{}\",role=\"{role}\"}} {v}",
++                    t.id
++                );
++            };
++            metric("link_up", u64::from(sample.is_some_and(Report::online)));
++            let Some(r) = sample else { continue };
++            metric("active", r.active);
++            metric("sent_bytes_total", r.sent);
++            metric("received_bytes_total", r.received);
++            metric("errors_total", r.errors);
++            metric("service_failovers_total", r.failovers);
++            metric("switches_total", r.switches);
++            metric("disconnects_total", r.drops);
++            metric("rtt_microseconds", r.rtt_us);
++            metric("p95_microseconds", r.p95_us);
++            if let Some(kib) = r.rss_kib {
++                metric("agent_rss_bytes", kib.saturating_mul(1024));
++            }
++            if let Some(fds) = r.fds {
++                metric("agent_fds", fds);
++            }
++            if r.checked != 0 {
++                metric("test_kbps", r.kbps);
++                metric("test_timestamp_seconds", r.checked);
++            }
++        }
++    }
++    let mut out = String::new();
++    for (key, samples) in families {
++        let kind = if key.ends_with("_total") {
++            "counter"
++        } else {
++            "gauge"
++        };
++        let _ = writeln!(out, "# TYPE thehole_{key} {kind}");
++        out.push_str(&samples);
++    }
++    Ok((
++        [(
++            axum::http::header::CONTENT_TYPE,
++            "text/plain; version=0.0.4; charset=utf-8",
++        )],
++        out,
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn short_interruptions_and_missing_samples() -> Result<(), serde_json::Error> {
++        let mut r: Report =
++            serde_json::from_value(json!({"id":Uuid::nil(),"revision":Uuid::nil(),"status":"h2"}))?;
++        let mut obs = Observation {
++            start: 100,
++            ..Observation::default()
++        };
++        assert!(obs.sample(100, &r));
++        assert!(!obs.sample(105, &r));
++        r.drops = 1;
++        assert!(obs.sample(106, &r));
++        assert_eq!(obs.offline_events, 1);
++        assert!(obs.sample(119, &r));
++        assert!(obs.sample(169, &r));
++        assert_eq!((obs.covered, obs.healthy, obs.offline_events), (19, 13, 2));
++        assert!(!obs.sample(100 + DURATION, &r));
++        Ok(())
++    }
++}
+diff --git a/web/src/pages/TunnelsPage.tsx b/web/src/pages/TunnelsPage.tsx
+--- a/web/src/pages/TunnelsPage.tsx
++++ b/web/src/pages/TunnelsPage.tsx
+@@ -1,6 +1,15 @@
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { Cable, Pencil, Plus, Server, Terminal, X } from "lucide-react";
++import {
++  Activity,
++  Gauge,
++  Cable,
++  Pencil,
++  Plus,
++  Server,
++  Terminal,
++  X,
++} from "lucide-react";
+ import { motion } from "motion/react";
+ import { useAutoAnimate } from "@formkit/auto-animate/react";
+ import { toast } from "sonner";
+@@ -38,11 +47,14 @@
+   transport: string;
+   endpoints: string[];
+   maps: Mapping[];
++  group?: string;
++  priority?: number;
++  compact?: boolean;
+ };
+ type Report = {
+   id: string;
+   revision: string;
+-  status: "h2" | "quic" | "denied" | "waiting";
++  status: "h2" | "wss" | "quic" | "denied" | "waiting";
+   sent: number;
+   received: number;
+   rtt_us: number;
+@@ -51,10 +63,42 @@
+   failovers: number;
+   dial_errors: number;
+   cooling: number;
++  selected: boolean;
++  switches: number;
++  checked: number;
++  kbps: number;
++  compact: boolean;
++  p95_us: number;
++  rss_kib?: number;
++  fds?: number;
+ };
+ type Fleet = {
+   tunnels: Tunnel[];
+-  peers: { node: string; online: boolean; reports: Report[] }[];
++  now: number;
++  checks: Record<
++    string,
++    {
++      probe: number;
++      watch: {
++        start: number;
++        stop: number;
++        samples: number;
++        covered: number;
++        healthy: number;
++        peak_rss: number;
++        peak_active: number;
++        peak_fd: number;
++        peak_rtt_us: number;
++        offline_events: number;
++      };
++    }
++  >;
++  peers: {
++    node: string;
++    protocol: number;
++    online: boolean;
++    reports: Report[];
++  }[];
+ };
+ const initial: Mapping = { listen: 8080, target: 8080, udp: false };
+ function command(t: Tunnel, ingress: boolean, tunnels: Tunnel[]) {
+@@ -112,6 +156,8 @@
+   const names = (id: string) => remote.find((n) => n.id === id)?.name ?? id;
+   const [draft, setDraft] = useState<Tunnel | null>(null);
+   const [setup, setSetup] = useState<Tunnel | null>(null);
++  const [inspect, setInspect] = useState<string | null>(null);
++  const [scope, setScope] = useState("all");
+   const [filter, setFilter] = useState("all");
+   const [search, setSearch] = useState("");
+   const [busy, setBusy] = useState(false);
+@@ -126,13 +172,15 @@
+           (r) => r.id === t.id && r.revision === t.revision,
+         )
+       : undefined;
+-  const live = (r?: Report) => r?.status === "h2" || r?.status === "quic";
++  const live = (r?: Report) =>
++    r?.status === "wss" || r?.status === "h2" || r?.status === "quic";
+   const online = (t: Tunnel) =>
+     t.enabled && live(report(t, t.ingress)) && live(report(t, t.exit));
+   const visible = tunnels.filter(
+     (t) =>
++      (scope === "all" || t.ingress === scope || t.exit === scope) &&
+       (filter === "all" || (filter === "online" ? online(t) : !online(t))) &&
+-      [t.name, names(t.ingress), names(t.exit), ...t.endpoints]
++      [t.name, t.group, names(t.ingress), names(t.exit), ...t.endpoints]
+         .join(" ")
+         .toLowerCase()
+         .includes(search.trim().toLowerCase()),
+@@ -202,6 +250,61 @@
+       setBusy(false);
+     }
+   }
++  const active = tunnels.find((t) => t.id === inspect);
++  const entry = active && report(active, active.ingress);
++  const result = inspect ? fleet.data?.checks?.[inspect] : undefined;
++  const now = fleet.data?.now ?? 0;
++  const watch = result?.watch;
++  const duration = watch?.start
++    ? Math.max(0, Math.min(259200, (watch.stop || now) - watch.start))
++    : 0;
++  const running = !!watch?.start && !watch.stop && duration < 259200;
++  const supported =
++    !!active &&
++    [active.ingress, active.exit].every((id) => (peer(id)?.protocol ?? 0) >= 3);
++  const waiting =
++    !!result?.probe &&
++    result.probe !== entry?.checked &&
++    now - result.probe < 60;
++  const lastProbe = !!result?.probe && result.probe === entry?.checked;
++  const metricsUrl =
++    location.origin + getBasePath() + "/api/v1/tunnels/metrics";
++  const wrongGroup = (t: Tunnel) =>
++    !!t.group &&
++    (t.maps.some((m) => m.udp) ||
++      tunnels.some(
++        (other) =>
++          other.id !== t.id &&
++          other.enabled &&
++          other.ingress === t.ingress &&
++          other.group === t.group &&
++          (t.exit === other.exit ||
++            t.maps.map((m) => m.listen).join(",") !==
++              other.maps.map((m) => m.listen).join(",")),
++      ));
++  async function action(kind: "probe" | "start" | "stop") {
++    if (!active) return;
++    setBusy(true);
++    setError(null);
++    try {
++      await apiFetch("/tunnels/" + active.id + "/actions", {
++        method: "POST",
++        body: JSON.stringify({ revision: active.revision, action: kind }),
++      });
++      await fleet.refetch();
++      toast.success(
++        kind === "probe"
++          ? bi("آزمون در صف اجرا قرار گرفت", "Test Queued")
++          : kind === "start"
++            ? bi("پایش شروع شد", "Monitoring Started")
++            : bi("پایش متوقف شد", "Monitoring Stopped"),
++      );
++    } catch (e) {
++      setError(String(e));
++    } finally {
++      setBusy(false);
++    }
++  }
+   const endpoint = (t: Tunnel, id: string) => {
+     const r = report(t, id);
+     const caption = !t.enabled
+@@ -258,7 +361,7 @@
+         message={
+           fleet.error?.message ??
+           nodes.error?.message ??
+-          (!draft ? error : null)
++          (!draft && !inspect ? error : null)
+         }
+       />
+       <Card className="overflow-hidden">
+@@ -287,15 +390,26 @@
+               </Button>
+             ))}
+           </div>
+-          <Input
+-            className="sm:max-w-64"
+-            placeholder={bi(
+-              "جستجوی نام، نود یا آدرس",
+-              "Search Name, Node Or Address",
+-            )}
+-            value={search}
+-            onChange={(e) => setSearch(e.target.value)}
+-          />
++          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
++            <AppSelect
++              className="min-w-36 w-auto max-w-56"
++              value={scope}
++              onValueChange={setScope}
++              options={[
++                { value: "all", label: bi("همهٔ نودها", "All Nodes") },
++                ...remote.map((n) => ({ label: n.name, value: n.id })),
++              ]}
++            />
++            <Input
++              className="sm:w-64"
++              placeholder={bi(
++                "جستجوی نام، نود یا آدرس",
++                "Search Name, Node Or Address",
++              )}
++              value={search}
++              onChange={(e) => setSearch(e.target.value)}
++            />
++          </div>
+         </div>
+         {fleet.isPending || nodes.isPending ? (
+           <div className="m-4 h-20 animate-pulse rounded-lg bg-[#161616]" />
+@@ -443,6 +557,51 @@
+                     </span>
+                   ))}
+                 </div>
++                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#6E6E6E]/25 pt-2 text-xs">
++                  <Button
++                    size="sm"
++                    variant="ghost"
++                    onClick={() => {
++                      setError(null);
++                      setInspect(t.id ?? null);
++                    }}
++                  >
++                    <Activity size={15} />
++                    {bi("آزمون و پایش", "Test & Monitor")}
++                  </Button>
++                  {t.group && (
++                    <span>
++                      {bi("گروه", "Group")}{" "}
++                      <bdi dir="ltr" className="font-mono">
++                        {t.group}
++                      </bdi>{" "}
++                      · {bi("اولویت", "Priority")} {t.priority ?? 0}
++                    </span>
++                  )}
++                  {r?.selected && t.group && (
++                    <Badge tone="blue">
++                      {bi("آخرین انتخاب", "Last Selected")}
++                    </Badge>
++                  )}
++                  {(r?.compact || t.compact) && (
++                    <Badge>{bi("کم‌مصرف", "Compact")}</Badge>
++                  )}
++                  {!!r?.p95_us && (
++                    <bdi dir="ltr" className="font-mono">
++                      P95 {(r.p95_us / 1000).toFixed(1)} ms
++                    </bdi>
++                  )}
++                  {!!r?.checked && r.kbps > 0 && (
++                    <bdi dir="ltr" className="font-mono">
++                      {(r.kbps / 1000).toFixed(1)} Mbps
++                    </bdi>
++                  )}
++                  {!!r?.switches && (
++                    <span>
++                      {bi("تغییر مسیر", "Switches")} {r.switches}
++                    </span>
++                  )}
++                </div>
+                 {exitStats &&
+                   t.enabled &&
+                   (t.maps.some((m) => m.backups?.length) ||
+@@ -473,6 +632,188 @@
+           })}
+         </div>
+       </Card>
++      <EditorDrawer
++        open={!!active}
++        title={bi("آزمون و پایش مسیر", "Test & Monitor Path")}
++        onClose={() => {
++          setInspect(null);
++          setError(null);
++        }}
++      >
++        {active && (
++          <div className="space-y-5 text-sm">
++            <div className="flex flex-wrap items-center justify-between gap-2">
++              <strong className="break-all">{active.name}</strong>
++              <Badge tone={online(active) ? "blue" : "grey"}>
++                {online(active)
++                  ? entry?.status.toUpperCase()
++                  : bi("قطع", "Offline")}
++              </Badge>
++            </div>
++            <div className="grid gap-3 sm:grid-cols-2">
++              {[active.ingress, active.exit].map((id) => {
++                const x = report(active, id);
++                return (
++                  <div
++                    key={id}
++                    className="space-y-2 border border-[#6E6E6E]/30 rounded-lg p-3"
++                  >
++                    <p className="text-xs text-[#FDFDFD]/60">
++                      {id === active.ingress
++                        ? bi("ورودی", "Ingress")
++                        : bi("مقصد", "Exit")}
++                    </p>
++                    {endpoint(active, id)}
++                    <p className="font-mono text-xs" dir="ltr">
++                      RTT {x?.rtt_us ? (x.rtt_us / 1000).toFixed(2) : "—"} ms ·
++                      P95 {x?.p95_us ? (x.p95_us / 1000).toFixed(2) : "—"} ms
++                    </p>
++                    <p className="font-mono text-xs" dir="ltr">
++                      RSS {x?.rss_kib ? (x.rss_kib / 1024).toFixed(1) : "—"} MiB
++                      · FD {x?.fds ?? "—"}
++                    </p>
++                  </div>
++                );
++              })}
++            </div>
++            <section className="space-y-2">
++              <div className="flex items-center justify-between flex-wrap gap-2">
++                <strong>
++                  {bi("سرعت ورودی به مقصد", "Ingress To Exit Speed")}
++                </strong>
++                <Button
++                  size="sm"
++                  disabled={
++                    busy ||
++                    !supported ||
++                    !online(active) ||
++                    waiting ||
++                    !!(result?.probe && now - result.probe < 30)
++                  }
++                  onClick={() => void action("probe")}
++                >
++                  <Gauge size={15} />
++                  {bi("سنجش سرعت", "Test Speed")}
++                </Button>
++              </div>
++              <p className="text-xs leading-5 text-[#FDFDFD]/70">
++                {bi(
++                  "۲۵۶ کیبی‌بایت داده از خود لینک می‌گذرد. نتیجه به تأخیر و بار لحظه‌ای حساس است. حافظه و فایل‌های باز مربوط به کل عامل هستند.",
++                  "Sends 256 KiB Over The Current Link. Latency And Load Affect The Result. RSS And Open Files Cover The Entire Agent.",
++                )}
++              </p>
++              {!!result?.probe && (
++                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#161616] p-3">
++                  <span className="font-mono" dir="auto">
++                    {waiting ? (
++                      bi("در انتظار پاسخ", "Waiting For Response")
++                    ) : lastProbe && entry?.kbps ? (
++                      <bdi dir="ltr">{(entry.kbps / 1000).toFixed(2)} Mbps</bdi>
++                    ) : (
++                      bi("نتیجه در دسترس نیست", "Result Unavailable")
++                    )}
++                  </span>
++                  <span className="text-xs text-[#FDFDFD]/65">
++                    {new Date(result.probe * 1000).toLocaleString(
++                      locale === "fa" ? "fa-IR" : "en-US",
++                    )}
++                  </span>
++                </div>
++              )}
++            </section>
++            <section className="space-y-3 border-t border-[#6E6E6E]/30 pt-4">
++              <div className="flex flex-wrap items-center justify-between gap-2">
++                <strong>{bi("پایش ۷۲ ساعته", "72-Hour Monitoring")}</strong>
++                <Button
++                  variant="secondary"
++                  size="sm"
++                  disabled={
++                    busy || (!running && (!supported || !online(active)))
++                  }
++                  onClick={() => void action(running ? "stop" : "start")}
++                >
++                  {running
++                    ? bi("توقف پایش", "Stop Monitoring")
++                    : watch?.start
++                      ? bi("شروع مجدد", "Restart Monitoring")
++                      : bi("شروع پایش", "Start Monitoring")}
++                </Button>
++              </div>
++              <p className="text-xs text-[#FDFDFD]/70 leading-5">
++                {bi(
++                  "پایش از گزارش‌های عامل ورودی استفاده می‌کند. فاصلهٔ بیش از ۲۰ ثانیه بین دو نمونه از زمان پوشش حذف می‌شود. شروع مجدد، نتیجهٔ قبلی را جایگزین می‌کند.",
++                  "Uses Ingress Reports. Gaps Over 20 Seconds Are Excluded From Coverage. Restarting Replaces The Previous Run.",
++                )}
++              </p>
++              {!!watch?.start && (
++                <div className="rounded-lg bg-[#161616] p-3 space-y-3 text-xs">
++                  <div className="flex items-center justify-between gap-2">
++                    <Badge tone={running ? "blue" : "grey"}>
++                      {running
++                        ? bi("در حال پایش", "Monitoring")
++                        : watch.stop
++                          ? bi("متوقف شده", "Stopped")
++                          : bi("پایان بازه", "Window Ended")}
++                    </Badge>
++                    <bdi dir="ltr" className="font-mono">
++                      {Math.floor(duration / 3600)}h{" "}
++                      {Math.floor(duration / 60) % 60}m {duration % 60}s / 72h
++                    </bdi>
++                  </div>
++                  <div className="grid grid-cols-2 gap-3">
++                    {[
++                      [bi("نمونه‌ها", "Samples"), watch.samples],
++                      [bi("زمان پوشش", "Coverage"), watch.covered + " s"],
++                      [
++                        bi("زمان اتصال مشاهده‌شده", "Observed Online"),
++                        watch.healthy + " s",
++                      ],
++                      [bi("وقفه‌ها", "Interruptions"), watch.offline_events],
++                      [
++                        bi("بیشترین حافظه", "Peak RSS"),
++                        watch.peak_rss
++                          ? (watch.peak_rss / 1024).toFixed(1) + " MiB"
++                          : "—",
++                      ],
++                      [
++                        bi("بیشترین تأخیر", "Peak RTT"),
++                        (watch.peak_rtt_us / 1000).toFixed(2) + " ms",
++                      ],
++                      [bi("اوج نشست‌ها", "Peak Sessions"), watch.peak_active],
++                      [bi("اوج فایل‌های باز", "Peak FD"), watch.peak_fd || "—"],
++                    ].map(([label, v]) => (
++                      <div key={label} className="space-y-1">
++                        <div className="text-[#FDFDFD]/60">{label}</div>
++                        <bdi dir="ltr" className="font-mono">
++                          {v}
++                        </bdi>
++                      </div>
++                    ))}
++                  </div>
++                </div>
++              )}
++            </section>
++            <CopyableField
++              label={bi(
++                "آدرس Prometheus با کلید فقط‌خواندنی",
++                "Prometheus URL With Read-Only Key",
++              )}
++              value={metricsUrl}
++            />
++            <InlineAlert
++              message={
++                error ??
++                (!supported
++                  ? bi(
++                      "هر دو عامل را به نسخهٔ ۰٫۳ یا جدیدتر ارتقا دهید.",
++                      "Update Both Agents To Version 0.3 Or Later.",
++                    )
++                  : null)
++              }
++            />
++          </div>
++        )}
++      </EditorDrawer>
+       <EditorDrawer
+         open={!!setup}
+         title={bi("راه‌اندازی عامل‌ها", "Agent Setup")}
+@@ -567,6 +908,7 @@
+                   options={[
+                     { value: "auto", label: "Auto · QUIC / H2" },
+                     { value: "quic", label: "QUIC" },
++                    { value: "wss", label: "WebSocket · TLS / WSS" },
+                     { value: "h2", label: "TCP · TLS / H2" },
+                   ]}
+                   onValueChange={(v) => update({ transport: v })}
+@@ -594,6 +936,68 @@
+                 "Separate Backup IP:Port Entries With Commas. Use The Same Port And Address Family.",
+               )}
+             </p>
++            <div className="space-y-3 rounded-lg border border-[#6E6E6E]/30 p-3">
++              <label className="flex items-center justify-between gap-3">
++                <span>
++                  {bi("پنجره و بافر کم‌مصرف", "Compact Windows & Buffers")}
++                </span>
++                <Switch
++                  checked={!!draft.compact}
++                  onCheckedChange={(v) => update({ compact: v })}
++                />
++              </label>
++              <div className="grid gap-3 grid-cols-[1fr_6rem]">
++                <label className="space-y-2">
++                  <span>{bi("گروه مسیرهای جایگزین", "Failover Group")}</span>
++                  <Input
++                    dir="ltr"
++                    className="font-mono"
++                    maxLength={40}
++                    pattern="[a-zA-Z0-9_\-]*"
++                    placeholder={bi("اختیاری", "Optional")}
++                    value={draft.group ?? ""}
++                    onChange={(e) => update({ group: e.target.value })}
++                  />
++                </label>
++                <label className="space-y-2">
++                  <span>{bi("اولویت", "Priority")}</span>
++                  <Input
++                    dir="ltr"
++                    type="number"
++                    min={0}
++                    max={255}
++                    required
++                    disabled={!draft.group}
++                    value={draft.priority ?? 0}
++                    onChange={(e) =>
++                      update({ priority: Number(e.target.value) })
++                    }
++                  />
++                </label>
++              </div>
++              <p className="text-xs leading-5 text-[#FDFDFD]/70">
++                {bi(
++                  "برای هر نود مقصد، تانلی با همین گروه، ورودی و ترتیب پورت‌های TCP بسازید. عدد کمتر مقدم است. بین اولویت‌های برابر مسیر با تأخیر کمتر انتخاب می‌شود.",
++                  "Use The Same Group, Ingress And Ordered TCP Ports On Different Exits. Lower Priorities Win. Equal Priorities Prefer Lower Latency.",
++                )}
++              </p>
++              {draft.maps.some((m) => m.udp) && (
++                <p className="text-xs text-[#FDFDFD]/70">
++                  {bi(
++                    "در QUIC بسته‌ها مستقل ارسال می‌شوند. روی H2 و WSS افت یک قطعهٔ TCP می‌تواند بسته‌های بعدی را به تأخیر بیندازد.",
++                    "QUIC Sends Datagrams Independently. TCP Loss Can Delay Later Datagrams Over H2 Or WSS.",
++                  )}
++                </p>
++              )}
++              {draft.id && !!fleet.data?.checks?.[draft.id]?.watch?.start && (
++                <p className="text-xs text-[#F08700]">
++                  {bi(
++                    "ذخیرهٔ تغییرات، گزارش پایش این نسخه را پاک می‌کند.",
++                    "Saving Changes Clears This Revision’s Monitoring Report.",
++                  )}
++                </p>
++              )}
++            </div>
+             <div className="flex items-center justify-between">
+               <strong>{bi("انتقال پورت", "Port Mappings")}</strong>
+               <Button
+@@ -626,7 +1030,6 @@
+                           backups: [],
+                           balance: false,
+                         });
+-                        if (v === "udp") update({ transport: "quic" });
+                       }}
+                     />
+                     {(["listen", "target"] as const).map((key) => (
+@@ -766,11 +1169,10 @@
+                         "دو نود متفاوت انتخاب کنید.",
+                         "Select Two Different Nodes.",
+                       )
+-                    : draft.transport !== "quic" &&
+-                        draft.maps.some((m) => m.udp)
++                    : wrongGroup(draft)
+                       ? bi(
+-                          "برای UDP گزینه QUIC را انتخاب کنید.",
+-                          "Choose QUIC For UDP.",
++                          "گروه به خروجی‌های متفاوت و فهرست یکسان پورت‌های ورودی TCP نیاز دارد.",
++                          "Use Different Exits And Matching TCP Listen Ports For This Group.",
+                         )
+                       : error
+               }
+@@ -781,7 +1183,7 @@
+                 busy ||
+                 invalidPool(draft) ||
+                 draft.ingress === draft.exit ||
+-                (draft.transport !== "quic" && draft.maps.some((m) => m.udp))
++                wrongGroup(draft)
+               }
+             >
+               {bi("ذخیره تنظیمات", "Save Settings")}
+diff --git a/crates/didvan-db/migrations/0027_tunnel_checks.sql b/crates/didvan-db/migrations/0027_tunnel_checks.sql
+new file mode 100644
+--- /dev/null
++++ b/crates/didvan-db/migrations/0027_tunnel_checks.sql
+@@ -0,0 +1,7 @@
++ALTER TABLE tunnel_peers ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1;
++CREATE TABLE tunnel_checks (
++    tunnel_id TEXT PRIMARY KEY NOT NULL REFERENCES tunnels(id) ON DELETE CASCADE,
++    revision TEXT NOT NULL,
++    probe INTEGER NOT NULL DEFAULT 0,
++    observation TEXT NOT NULL DEFAULT '{}'
++);

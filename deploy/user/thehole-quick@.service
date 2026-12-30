@@ -1,0 +1,15 @@
+[Unit]
+Description=TheHole Tunnel %i
+
+[Service]
+Type=simple
+RuntimeDirectory=thehole-quick-%i
+RuntimeDirectoryMode=0700
+ExecStart=%h/.local/bin/tht run %h/.config/thehole-tunnel/quick/%i.json --status-file %t/thehole-quick-%i/live.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

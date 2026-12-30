@@ -1,0 +1,36 @@
+{"variant": "0.2.0", "run": 1, "test": "bench", "mode": "baseline", "one_way_mbps": [3624.6, 3745.6, 3213.4], "median": 3624.6, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "0.2.0", "run": 1, "test": "bench", "mode": "h2", "one_way_mbps": [2103.3, 2429.7, 2387.5], "median": 2387.5, "idle_mib": [8.67, 8.93], "peak_mib": [9.83, 9.93], "cpu_percent_one_core": [89.9, 91.3]}
+{"variant": "0.2.0", "run": 1, "test": "bench", "mode": "quic", "one_way_mbps": [1447.4, 1538.2, 1572.5], "median": 1538.2, "idle_mib": [9.24, 9.22], "peak_mib": [10.93, 11.16], "cpu_percent_one_core": [114.9, 114.5]}
+{"variant": "0.2.0", "run": 1, "test": "idle", "mode": "h2", "held": 256, "before_kib": [8856, 8840], "after_kib": [9676, 9348], "delta_kib": 1328}
+{"variant": "0.2.0", "run": 1, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9460, 9440], "after_kib": [10416, 10280], "delta_kib": 1796}
+{"variant": "0.2.0", "run": 1, "test": "idle", "mode": "auto", "h2_fallback_s": 1.66}
+{"variant": "0.3.0", "run": 2, "test": "bench", "mode": "baseline", "one_way_mbps": [3770.4, 3898.2, 3484.0], "median": 3770.4, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "0.3.0", "run": 2, "test": "bench", "mode": "h2", "one_way_mbps": [2388.6, 2866.5, 2535.9], "median": 2535.9, "idle_mib": [9.06, 9.03], "peak_mib": [10.32, 10.16], "cpu_percent_one_core": [99.4, 105.8]}
+{"variant": "0.3.0", "run": 2, "test": "bench", "mode": "quic", "one_way_mbps": [1407.7, 1568.9, 1567.1], "median": 1567.1, "idle_mib": [9.68, 9.69], "peak_mib": [11.39, 11.55], "cpu_percent_one_core": [115.4, 114.4]}
+{"variant": "0.3.0", "run": 2, "test": "idle", "mode": "h2", "held": 256, "before_kib": [9376, 9496], "after_kib": [10200, 10012], "delta_kib": 1340}
+{"variant": "0.3.0", "run": 2, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9876, 9860], "after_kib": [10840, 10700], "delta_kib": 1804}
+{"variant": "0.3.0", "run": 2, "test": "idle", "mode": "auto", "h2_fallback_s": 1.659}
+{"variant": "lean", "run": 3, "test": "bench", "mode": "baseline", "one_way_mbps": [3644.0, 3042.4, 3384.8], "median": 3384.8, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "lean", "run": 3, "test": "bench", "mode": "h2", "one_way_mbps": [2007.6, 2430.9, 2374.2], "median": 2374.2, "idle_mib": [8.91, 8.85], "peak_mib": [9.34, 9.26], "cpu_percent_one_core": [72.8, 72.1]}
+{"variant": "lean", "run": 3, "test": "bench", "mode": "quic", "one_way_mbps": [1170.9, 864.8, 1026.1], "median": 1026.1, "idle_mib": [9.22, 9.23], "peak_mib": [12.28, 12.37], "cpu_percent_one_core": [69.6, 69.0]}
+{"variant": "lean", "run": 3, "test": "idle", "mode": "h2", "held": 256, "before_kib": [8988, 9076], "after_kib": [9768, 9568], "delta_kib": 1272}
+{"variant": "lean", "run": 3, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9528, 9492], "after_kib": [10464, 10332], "delta_kib": 1776}
+{"variant": "lean", "run": 3, "test": "idle", "mode": "auto", "h2_fallback_s": 1.663}
+{"variant": "lean", "run": 4, "test": "bench", "mode": "baseline", "one_way_mbps": [2388.0, 1626.0, 1632.0], "median": 1632.0, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "lean", "run": 4, "test": "bench", "mode": "h2", "one_way_mbps": [846.6, 1448.2, 1491.5], "median": 1448.2, "idle_mib": [8.78, 8.87], "peak_mib": [9.41, 9.48], "cpu_percent_one_core": [53.1, 52.8]}
+{"variant": "lean", "run": 4, "test": "bench", "mode": "quic", "one_way_mbps": [1015.6, 929.9, 971.7], "median": 971.7, "idle_mib": [9.2, 9.27], "peak_mib": [12.24, 12.4], "cpu_percent_one_core": [71.8, 72.4]}
+{"variant": "lean", "run": 4, "test": "idle", "mode": "h2", "held": 256, "before_kib": [9124, 9168], "after_kib": [9924, 9672], "delta_kib": 1304}
+{"variant": "lean", "run": 4, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9340, 9684], "after_kib": [10304, 10512], "delta_kib": 1792}
+{"variant": "lean", "run": 4, "test": "idle", "mode": "auto", "h2_fallback_s": 1.665}
+{"variant": "0.3.0", "run": 5, "test": "bench", "mode": "baseline", "one_way_mbps": [2302.8, 2744.3, 2383.4], "median": 2383.4, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "0.3.0", "run": 5, "test": "bench", "mode": "h2", "one_way_mbps": [1565.7, 1877.0, 1535.5], "median": 1565.7, "idle_mib": [9.21, 9.1], "peak_mib": [10.46, 10.39], "cpu_percent_one_core": [76.1, 76.6]}
+{"variant": "0.3.0", "run": 5, "test": "bench", "mode": "quic", "one_way_mbps": [1114.4, 1156.8, 1281.8], "median": 1156.8, "idle_mib": [9.5, 9.56], "peak_mib": [11.18, 11.66], "cpu_percent_one_core": [103.0, 103.3]}
+{"variant": "0.3.0", "run": 5, "test": "idle", "mode": "h2", "held": 256, "before_kib": [9424, 9484], "after_kib": [10256, 9988], "delta_kib": 1336}
+{"variant": "0.3.0", "run": 5, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9800, 9764], "after_kib": [10760, 10648], "delta_kib": 1844}
+{"variant": "0.3.0", "run": 5, "test": "idle", "mode": "auto", "h2_fallback_s": 1.66}
+{"variant": "0.2.0", "run": 6, "test": "bench", "mode": "baseline", "one_way_mbps": [2494.2, 2748.3, 2595.7], "median": 2595.7, "idle_mib": [], "peak_mib": [], "cpu_percent_one_core": []}
+{"variant": "0.2.0", "run": 6, "test": "bench", "mode": "h2", "one_way_mbps": [1211.1, 1192.3, 2042.3], "median": 1211.1, "idle_mib": [8.68, 8.73], "peak_mib": [9.98, 9.79], "cpu_percent_one_core": [67.4, 68.3]}
+{"variant": "0.2.0", "run": 6, "test": "bench", "mode": "quic", "one_way_mbps": [918.7, 1175.9, 911.5], "median": 918.7, "idle_mib": [9.25, 9.42], "peak_mib": [10.95, 11.82], "cpu_percent_one_core": [91.1, 91.4]}
+{"variant": "0.2.0", "run": 6, "test": "idle", "mode": "h2", "held": 256, "before_kib": [8876, 8816], "after_kib": [9700, 9384], "delta_kib": 1392}
+{"variant": "0.2.0", "run": 6, "test": "idle", "mode": "quic", "held": 256, "before_kib": [9260, 9376], "after_kib": [10212, 10244], "delta_kib": 1820}
+{"variant": "0.2.0", "run": 6, "test": "idle", "mode": "auto", "h2_fallback_s": 1.658}

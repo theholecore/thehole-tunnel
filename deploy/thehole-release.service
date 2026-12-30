@@ -1,0 +1,18 @@
+[Unit]
+Description=TheHole local release selection
+After=network-online.target
+ConditionPathExists=/etc/thehole-tunnel/quick/.gozar
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/thehole-tunnel/tht.release --lean rollout
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/usr/local/lib/thehole-tunnel
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+TimeoutStartSec=50

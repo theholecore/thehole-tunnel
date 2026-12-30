@@ -79,7 +79,18 @@ Direct link handoff runs BackPack on both ends. Native migration creates a new p
 
 Include versions, direction, transport and a redacted error in a [new issue](https://github.com/theholecore/thehole-tunnel/issues/new/choose). Keep setup links, node keys, tokens and configuration files private. در گزارش عمومی، لینک، توکن، کلید نود، IP و فایل تنظیمات را حذف کنید.
 
-This repository distributes the installer and Linux release binaries. The panel and private node configurations are separate.
+This repository contains the source, installer and Linux release binaries. The panel and private node configurations are separate.
+
+## Building from source
+
+This checkout includes the Rust source. With Rust 1.90 or newer:
+
+```bash
+cargo build --release --locked
+sudo bash install-kit.sh --no-menu
+```
+
+`install.sh` installs the latest published release; `install-kit.sh` installs the binary built in this checkout.
 
 ## License
 

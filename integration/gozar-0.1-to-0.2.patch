@@ -1,0 +1,413 @@
+diff --git a/crates/didvan-server/src/routes/tunnels.rs b/crates/didvan-server/src/routes/tunnels.rs
+--- a/crates/didvan-server/src/routes/tunnels.rs
++++ b/crates/didvan-server/src/routes/tunnels.rs
+@@ -22,6 +22,23 @@
+     listen: u16,
+     target: u16,
+     udp: bool,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    backups: Vec<u16>,
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    balance: bool,
++}
++impl Mapping {
++    fn valid_pool(&self, link: u16, reverse: bool) -> bool {
++        self.backups.len() <= 3
++            && (!self.udp || self.backups.is_empty())
++            && (!self.balance || !self.backups.is_empty())
++            && self.backups.iter().enumerate().all(|(i, p)| {
++                *p != 0
++                    && *p != self.target
++                    && (reverse || *p != link)
++                    && !self.backups[..i].contains(p)
++            })
++    }
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -80,7 +97,8 @@
+             })
+             || !(1..=32).contains(&self.maps.len())
+             || self.maps.iter().any(|m| {
+-                m.target == 0
++                !m.valid_pool(first.port(), self.reverse)
++                    || m.target == 0
+                     || m.listen == 0
+                     || (m.udp && self.transport != "quic")
+                     || (if self.reverse { m.listen } else { m.target }) == first.port()
+@@ -258,6 +276,12 @@
+     connections: u64,
+     #[serde(default)]
+     rtt_us: u64,
++    #[serde(default)]
++    dial_errors: u64,
++    #[serde(default)]
++    failovers: u64,
++    #[serde(default)]
++    cooling: usize,
+ }
+ #[derive(Debug, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -271,7 +295,8 @@
+     headers: HeaderMap,
+     auth: AuthContext,
+     Json(h): Json<Heartbeat>,
+-) -> Result<Json<Vec<Value>>, ApiError> {
++) -> Result<impl axum::response::IntoResponse, ApiError> {
++    let v2 = headers.get("x-tunnel-version").is_some_and(|s| s == "2");
+     let ip = super::auth::client_ip_addr(&headers, peer);
+     let id = super::ops::agent_node(&state, &auth, ip).await?.id;
+     let cert = STANDARD
+@@ -295,7 +320,7 @@
+     for t in load(&state, Some(id))
+         .await?
+         .into_iter()
+-        .filter(|t| t.enabled)
++        .filter(|t| t.enabled && (v2 || t.maps.iter().all(|m| m.backups.is_empty())))
+     {
+         let ingress = t.ingress == id;
+         let other = if ingress { t.exit } else { t.ingress };
+@@ -303,5 +328,5 @@
+             plans.push(json!({"id":t.id,"revision":t.revision,"ingress":ingress,"peer_cert":cert,"maps":t.maps,"reverse":t.reverse,"transport":t.transport,"endpoints":t.endpoints}));
+         }
+     }
+-    Ok(Json(plans))
+-}
++    Ok(([("x-tunnel-version", "2")], Json(plans)))
++}
+diff --git a/web/src/pages/TunnelsPage.tsx b/web/src/pages/TunnelsPage.tsx
+--- a/web/src/pages/TunnelsPage.tsx
++++ b/web/src/pages/TunnelsPage.tsx
+@@ -20,7 +20,13 @@
+ import { formatBytes } from "@/lib/utils";
+ import { useI18n } from "@/lib/i18n";
+ 
+-type Mapping = { listen: number; target: number; udp: boolean };
++type Mapping = {
++  listen: number;
++  target: number;
++  udp: boolean;
++  backups?: number[];
++  balance?: boolean;
++};
+ type Tunnel = {
+   id?: string;
+   revision?: string;
+@@ -42,6 +48,9 @@
+   rtt_us: number;
+   active: number;
+   errors: number;
++  failovers: number;
++  dial_errors: number;
++  cooling: number;
+ };
+ type Fleet = {
+   tunnels: Tunnel[];
+@@ -72,7 +81,9 @@
+     }
+     for (const m of item.maps) {
+       if (entry) allow.listen.add(m.listen);
+-      else allow.target.add(m.target);
++      else
++        for (const port of [m.target, ...(m.backups ?? [])])
++          allow.target.add(port);
+     }
+   }
+   const flags = Object.entries(allow)
+@@ -162,7 +173,15 @@
+       maps: [initial],
+     });
+   }
++  function invalidPool(t: Tunnel) {
++    return t.maps.some(
++      (m) =>
++        new Set([m.target, ...(m.backups ?? [])]).size !==
++        1 + (m.backups?.length ?? 0),
++    );
++  }
+   async function save(t: Tunnel) {
++    if (invalidPool(t)) return;
+     setBusy(true);
+     setError(null);
+     try {
+@@ -304,6 +323,7 @@
+         <div ref={list} className="divide-y divide-[#6E6E6E]/30">
+           {visible.map((t) => {
+             const r = report(t, t.ingress);
++            const exitStats = report(t, t.exit);
+             return (
+               <motion.article
+                 layout="position"
+@@ -409,10 +429,45 @@
+                       dir="ltr"
+                       className="rounded bg-[#161616] px-2 py-1 font-mono text-xs"
+                     >
+-                      {m.udp ? "UDP" : "TCP"} {m.listen} → {m.target}
++                      {m.udp ? "UDP" : "TCP"} {m.listen} →{" "}
++                      {[m.target, ...(m.backups ?? [])].join(
++                        m.balance ? " / " : " → ",
++                      )}
++                      {m.backups?.length ? (
++                        <span className="ms-2 text-[#FDFDFD]/70">
++                          {m.balance
++                            ? bi("گردشی", "Round Robin")
++                            : bi("پشتیبان", "Failover")}
++                        </span>
++                      ) : null}
+                     </span>
+                   ))}
+                 </div>
++                {exitStats &&
++                  t.enabled &&
++                  (t.maps.some((m) => m.backups?.length) ||
++                    exitStats.dial_errors > 0) && (
++                    <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#6E6E6E]/25 pt-3 text-xs">
++                      <span>
++                        {bi("خطای اتصال به سرویس", "Service Dial Errors")}{" "}
++                        <bdi className="font-mono">
++                          {exitStats.dial_errors ?? 0}
++                        </bdi>
++                      </span>
++                      <span>
++                        {bi("انتقال به مقصد جایگزین", "Failovers")}{" "}
++                        <bdi className="font-mono">
++                          {exitStats.failovers ?? 0}
++                        </bdi>
++                      </span>
++                      {exitStats.cooling > 0 && (
++                        <Badge tone="orange">
++                          {bi("مقصد در انتظار آزمون مجدد", "Cooling Down")}{" "}
++                          {exitStats.cooling}
++                        </Badge>
++                      )}
++                    </div>
++                  )}
+               </motion.article>
+             );
+           })}
+@@ -556,72 +611,175 @@
+               {draft.maps.map((m, i) => (
+                 <div
+                   key={i}
+-                  className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2"
++                  className="rounded-lg border border-[#6E6E6E]/30 p-3 space-y-3"
+                 >
+-                  <AppSelect
+-                    value={m.udp ? "udp" : "tcp"}
+-                    options={[
+-                      { value: "tcp", label: "TCP" },
+-                      { value: "udp", label: "UDP" },
+-                    ]}
+-                    onValueChange={(v) => {
+-                      change(i, { udp: v === "udp" });
+-                      if (v === "udp") update({ transport: "quic" });
+-                    }}
+-                  />
+-                  {(["listen", "target"] as const).map((key) => (
+-                    <label key={key}>
+-                      {key === "listen"
+-                        ? bi("ورودی", "Listen")
+-                        : bi("مقصد", "Target")}
+-                      <Input
+-                        dir="ltr"
+-                        className="mt-2 font-mono"
+-                        type="number"
+-                        min={1}
+-                        max={65535}
+-                        required
+-                        value={m[key] || ""}
+-                        onChange={(e) =>
+-                          change(i, { [key]: Number(e.target.value) })
+-                        }
+-                      />
+-                    </label>
+-                  ))}
+-                  <Button
+-                    type="button"
+-                    size="icon"
+-                    variant="ghost"
+-                    disabled={draft.maps.length === 1}
+-                    aria-label={bi("حذف پورت", "Remove Port")}
+-                    onClick={() =>
+-                      update({ maps: draft.maps.filter((_, j) => i !== j) })
+-                    }
+-                  >
+-                    <X size={15} />
+-                  </Button>
++                  <div className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
++                    <AppSelect
++                      value={m.udp ? "udp" : "tcp"}
++                      options={[
++                        { value: "tcp", label: "TCP" },
++                        { value: "udp", label: "UDP" },
++                      ]}
++                      onValueChange={(v) => {
++                        change(i, {
++                          udp: v === "udp",
++                          backups: [],
++                          balance: false,
++                        });
++                        if (v === "udp") update({ transport: "quic" });
++                      }}
++                    />
++                    {(["listen", "target"] as const).map((key) => (
++                      <label key={key}>
++                        {key === "listen"
++                          ? bi("ورودی", "Listen")
++                          : bi("مقصد", "Target")}
++                        <Input
++                          dir="ltr"
++                          className="mt-2 font-mono"
++                          type="number"
++                          min={1}
++                          max={65535}
++                          required
++                          value={m[key] || ""}
++                          onChange={(e) =>
++                            change(i, { [key]: Number(e.target.value) })
++                          }
++                        />
++                      </label>
++                    ))}
++                    <Button
++                      type="button"
++                      size="icon"
++                      variant="ghost"
++                      disabled={draft.maps.length === 1}
++                      aria-label={bi("حذف پورت", "Remove Port")}
++                      onClick={() =>
++                        update({ maps: draft.maps.filter((_, j) => i !== j) })
++                      }
++                    >
++                      <X size={15} />
++                    </Button>
++                  </div>
++                  {!m.udp && (
++                    <div className="space-y-3">
++                      <div className="flex items-center justify-between gap-2 flex-wrap">
++                        <Button
++                          type="button"
++                          size="sm"
++                          variant="ghost"
++                          disabled={(m.backups?.length ?? 0) >= 3}
++                          onClick={() =>
++                            change(i, { backups: [...(m.backups ?? []), 0] })
++                          }
++                        >
++                          <Plus size={14} />
++                          {bi("افزودن مقصد", "Add Target")}
++                        </Button>
++                        {!!m.backups?.length && (
++                          <AppSelect
++                            className="w-auto min-w-36"
++                            value={m.balance ? "rr" : "failover"}
++                            onValueChange={(v) =>
++                              change(i, { balance: v === "rr" })
++                            }
++                            options={[
++                              {
++                                value: "failover",
++                                label: bi("اولویت و پشتیبان", "Failover"),
++                              },
++                              {
++                                value: "rr",
++                                label: bi("تقسیم گردشی", "Round Robin"),
++                              },
++                            ]}
++                          />
++                        )}
++                      </div>
++                      {m.backups?.map((port, j) => (
++                        <motion.div
++                          initial={{ opacity: 0, y: -4 }}
++                          animate={{ opacity: 1, y: 0 }}
++                          key={j}
++                          className="flex items-center gap-2"
++                        >
++                          <label className="flex flex-1 items-center gap-3 text-xs">
++                            <span className="shrink-0">
++                              {bi("مقصد", "Target")} {j + 2}
++                            </span>
++                            <Input
++                              className="font-mono"
++                              required
++                              type="number"
++                              dir="ltr"
++                              min={1}
++                              max={65535}
++                              value={port || ""}
++                              onChange={(e) =>
++                                change(i, {
++                                  backups: m.backups?.map((old, k) =>
++                                    j === k ? Number(e.target.value) : old,
++                                  ),
++                                })
++                              }
++                            />
++                          </label>
++                          <Button
++                            type="button"
++                            variant="ghost"
++                            size="icon"
++                            aria-label={bi("حذف مقصد", "Remove Target")}
++                            onClick={() =>
++                              change(i, {
++                                backups: m.backups?.filter((_, k) => k !== j),
++                                balance:
++                                  m.backups?.length === 1 ? false : m.balance,
++                              })
++                            }
++                          >
++                            <X size={15} />
++                          </Button>
++                        </motion.div>
++                      ))}
++                      {!!m.backups?.length && (
++                        <p className="text-xs text-[#FDFDFD]/70 leading-5">
++                          {bi(
++                            "هر پورت باید روی عامل مقصد مجاز باشد. تغییر مقصد روی اتصال‌های جدید اعمال می‌شود. در صورت شکست اتصال، آن پورت ۵ ثانیه کنار گذاشته می‌شود.",
++                            "Allow Each Port On The Exit Agent. Changes Apply To New Connections. Failed Ports Are Skipped For Five Seconds.",
++                          )}
++                        </p>
++                      )}
++                    </div>
++                  )}
+                 </div>
+               ))}
+             </div>
+             <InlineAlert
+               message={
+-                draft.exit === draft.ingress
++                invalidPool(draft)
+                   ? bi(
+-                      "دو نود متفاوت انتخاب کنید.",
+-                      "Select Two Different Nodes.",
++                      "پورت‌های مقصد نباید تکراری باشند.",
++                      "Target Ports Must Be Unique.",
+                     )
+-                  : draft.transport !== "quic" && draft.maps.some((m) => m.udp)
++                  : draft.exit === draft.ingress
+                     ? bi(
+-                        "برای UDP گزینه QUIC را انتخاب کنید.",
+-                        "Choose QUIC For UDP.",
++                        "دو نود متفاوت انتخاب کنید.",
++                        "Select Two Different Nodes.",
+                       )
+-                    : error
++                    : draft.transport !== "quic" &&
++                        draft.maps.some((m) => m.udp)
++                      ? bi(
++                          "برای UDP گزینه QUIC را انتخاب کنید.",
++                          "Choose QUIC For UDP.",
++                        )
++                      : error
+               }
+             />
+             <Button
+               className="w-full"
+               disabled={
+                 busy ||
++                invalidPool(draft) ||
+                 draft.ingress === draft.exit ||
+                 (draft.transport !== "quic" && draft.maps.some((m) => m.udp))
+               }

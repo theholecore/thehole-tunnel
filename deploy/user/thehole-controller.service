@@ -1,0 +1,15 @@
+[Unit]
+Description=TheHole Tunnel Gozar controller
+
+[Service]
+Type=simple
+RuntimeDirectory=thehole-controller
+RuntimeDirectoryMode=0700
+ExecStart=%h/.local/bin/tht controller --state-dir %t/thehole-controller
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,506 @@
+diff --git a/crates/didvan-server/src/routes/tunnels.rs b/crates/didvan-server/src/routes/tunnels.rs
+--- a/crates/didvan-server/src/routes/tunnels.rs
++++ b/crates/didvan-server/src/routes/tunnels.rs
+@@ -61,8 +61,14 @@
+     pub(super) priority: u8,
+     #[serde(default)]
+     pub(super) compact: bool,
++    #[serde(default)]
++    pub(super) pool: u8,
+ }
+ impl Tunnel {
++    fn needs_v4(&self) -> bool {
++        self.pool != 0 || matches!(self.transport.as_str(), "tcp" | "tcpmux")
++    }
++
+     fn ports(&self) -> Vec<(Uuid, u16, bool)> {
+         let mut ports: Vec<_> = self
+             .maps
+@@ -97,7 +103,14 @@
+             || self.ingress == self.exit
+             || self.name.trim().is_empty()
+             || self.name.len() > 128
+-            || !matches!(self.transport.as_str(), "auto" | "h2" | "quic" | "wss")
++            || !matches!(
++                self.transport.as_str(),
++                "auto" | "h2" | "quic" | "wss" | "tcp" | "tcpmux"
++            )
++            || self.pool > 8
++            || (self.pool != 0 && matches!(self.transport.as_str(), "auto" | "quic"))
++            || ((self.pool > 1 || matches!(self.transport.as_str(), "tcp" | "tcpmux"))
++                && self.maps.iter().any(|m| m.udp))
+             || self.endpoints.len() > 4
+             || first.port() == 0
+             || self.endpoints.iter().any(|e| {
+@@ -175,6 +188,16 @@
+         }
+     }
+     if t.enabled {
++        if t.needs_v4() {
++            let older:i64=sqlx::query_scalar("SELECT COUNT(*) FROM tunnel_peers WHERE node_id IN (?1,?2) AND protocol<4 AND seen>?3")
++                .bind(t.ingress.to_string()).bind(t.exit.to_string()).bind(Utc::now().timestamp()-20)
++                .fetch_one(state.db.pool()).await.map_err(DbError::from)?;
++            if older > 0 {
++                return Err(ApiError::Conflict(
++                    "upgrade both tunnel agents to 0.6.0 or later".into(),
++                ));
++            }
++        }
+         for other in rows.iter().filter(|r| r.enabled && r.id != t.id) {
+             let shared =
+                 !t.group.is_empty() && t.group == other.group && t.ingress == other.ingress;
+@@ -310,6 +333,8 @@
+     Quic,
+     H2,
+     Wss,
++    Tcp,
++    Tcpmux,
+ }
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -349,6 +374,11 @@
+     selected: bool,
+     #[serde(default)]
+     compact: bool,
++    lanes: Option<u64>,
++    peak_lanes: Option<u64>,
++    tx_bps: Option<u64>,
++    rx_bps: Option<u64>,
++    agent_cpu_milli: Option<u64>,
+     rss_kib: Option<u64>,
+     fds: Option<u64>,
+ }
+@@ -369,6 +399,8 @@
+         .get("x-tunnel-version")
+         .and_then(|v| v.to_str().ok())
+     {
++        Some("4") => 4i64,
++        Some("3") if headers.get("x-tunnel-features").is_some_and(|v| v == "4") => 4,
+         Some("3") => 3i64,
+         Some("2") => 2,
+         _ => 1,
+@@ -390,9 +422,9 @@
+     if result.rows_affected() != 1 {
+         return Err(ApiError::Conflict("pinned identity mismatch".into()));
+     }
+-    let certs:HashMap<String,String>=sqlx::query_as("SELECT node_id,cert FROM tunnel_peers WHERE node_id IN (SELECT ingress FROM tunnels WHERE exit_node=?1 UNION SELECT exit_node FROM tunnels WHERE ingress=?1)")
+-        .bind(id.to_string()).fetch_all(state.db.pool()).await.map_err(DbError::from)?.into_iter().collect();
+-    let records = if version == 3 {
++    let certs:HashMap<String,(String,i64)>=sqlx::query_as::<_,(String,String,i64)>("SELECT node_id,cert,protocol FROM tunnel_peers WHERE node_id IN (SELECT ingress FROM tunnels WHERE exit_node=?1 UNION SELECT exit_node FROM tunnels WHERE ingress=?1)")
++        .bind(id.to_string()).fetch_all(state.db.pool()).await.map_err(DbError::from)?.into_iter().map(|(node,cert,v)|(node,(cert,v))).collect();
++    let records = if version >= 3 {
+         checks(&state, Some(id)).await?
+     } else {
+         HashMap::new()
+@@ -401,7 +433,7 @@
+     for t in load(&state, Some(id)).await?.into_iter().filter(|t| {
+         t.enabled
+             && (version >= 2 || t.maps.iter().all(|m| m.backups.is_empty()))
+-            && (version == 3
++            && (version >= 3
+                 || (t.group.is_empty()
+                     && !t.compact
+                     && t.transport != "wss"
+@@ -409,12 +441,18 @@
+     }) {
+         let ingress = t.ingress == id;
+         let other = if ingress { t.exit } else { t.ingress };
+-        if let Some(cert) = certs.get(&other.to_string()) {
++        if let Some((cert, peer_version)) = certs.get(&other.to_string()) {
++            if t.needs_v4() && (version < 4 || *peer_version < 4) {
++                continue;
++            }
+             let mut plan = json!({"id":t.id,"revision":t.revision,"ingress":ingress,"peer_cert":cert,"maps":t.maps,"reverse":t.reverse,"transport":t.transport,"endpoints":t.endpoints});
+-            if version == 3 {
++            if version >= 3 {
+                 plan["group"] = json!(t.group);
+                 plan["priority"] = json!(t.priority);
+                 plan["compact"] = json!(t.compact);
++                if version >= 4 {
++                    plan["pool"] = json!(t.pool);
++                }
+                 if ingress {
+                     plan["probe"] = json!(monitor(&state, &t, &records, &h.reports).await?);
+                 }
+@@ -423,7 +461,14 @@
+         }
+     }
+     Ok((
+-        [("x-tunnel-version", if version == 3 { "3" } else { "2" })],
++        [(
++            "x-tunnel-version",
++            match version {
++                4 => "4",
++                3 => "3",
++                _ => "2",
++            },
++        )],
+         Json(plans),
+     ))
+ }
+@@ -444,6 +489,12 @@
+     peak_rss: u64,
+     end_rss: u64,
+     peak_fd: u64,
++    #[serde(default)]
++    peak_bps: u64,
++    #[serde(default)]
++    peak_lanes: u64,
++    #[serde(default)]
++    peak_cpu_milli: u64,
+     end_fd: u64,
+     offline_events: u64,
+     last_up: bool,
+@@ -485,6 +536,15 @@
+         self.last_up = up;
+         self.peak_rtt_us = self.peak_rtt_us.max(r.rtt_us);
+         self.peak_active = self.peak_active.max(r.active);
++        self.peak_bps = self.peak_bps.max(
++            r.tx_bps
++                .unwrap_or_default()
++                .saturating_add(r.rx_bps.unwrap_or_default()),
++        );
++        self.peak_lanes = self.peak_lanes.max(r.peak_lanes.unwrap_or_default());
++        self.peak_cpu_milli = self
++            .peak_cpu_milli
++            .max(r.agent_cpu_milli.unwrap_or_default());
+         if let Some(v) = r.rss_kib {
+             if self.start_rss == 0 {
+                 self.start_rss = v;
+@@ -502,7 +562,10 @@
+ 
+ impl Report {
+     fn online(&self) -> bool {
+-        matches!(self.status, Status::Quic | Status::H2 | Status::Wss)
++        matches!(
++            self.status,
++            Status::Quic | Status::H2 | Status::Wss | Status::Tcp | Status::Tcpmux
++        )
+     }
+ }
+ 
+@@ -653,6 +716,17 @@
+             metric("link_up", u64::from(sample.is_some_and(Report::online)));
+             let Some(r) = sample else { continue };
+             metric("active", r.active);
++            for (key, sample) in [
++                ("pool_connections", r.lanes),
++                ("pool_peak_connections", r.peak_lanes),
++                ("transmit_bits_per_second", r.tx_bps),
++                ("receive_bits_per_second", r.rx_bps),
++                ("agent_cpu_millicores", r.agent_cpu_milli),
++            ] {
++                if let Some(v) = sample {
++                    metric(key, v);
++                }
++            }
+             metric("sent_bytes_total", r.sent);
+             metric("received_bytes_total", r.received);
+             metric("errors_total", r.errors);
+diff --git a/web/src/pages/TunnelsPage.tsx b/web/src/pages/TunnelsPage.tsx
+--- a/web/src/pages/TunnelsPage.tsx
++++ b/web/src/pages/TunnelsPage.tsx
+@@ -50,11 +50,17 @@
+   group?: string;
+   priority?: number;
+   compact?: boolean;
++  pool?: number;
+ };
+ type Report = {
+   id: string;
+   revision: string;
+-  status: "h2" | "wss" | "quic" | "denied" | "waiting";
++  lanes?: number | null;
++  peak_lanes?: number | null;
++  tx_bps?: number | null;
++  rx_bps?: number | null;
++  agent_cpu_milli?: number | null;
++  status: "tcp" | "tcpmux" | "h2" | "wss" | "quic" | "denied" | "waiting";
+   sent: number;
+   received: number;
+   rtt_us: number;
+@@ -89,6 +95,9 @@
+         peak_rss: number;
+         peak_active: number;
+         peak_fd: number;
++        peak_bps?: number;
++        peak_lanes?: number;
++        peak_cpu_milli?: number;
+         peak_rtt_us: number;
+         offline_events: number;
+       };
+@@ -177,7 +186,11 @@
+         )
+       : undefined;
+   const live = (r?: Report) =>
+-    r?.status === "wss" || r?.status === "h2" || r?.status === "quic";
++    r?.status === "tcp" ||
++    r?.status === "tcpmux" ||
++    r?.status === "wss" ||
++    r?.status === "h2" ||
++    r?.status === "quic";
+   const online = (t: Tunnel) =>
+     t.enabled && live(report(t, t.ingress)) && live(report(t, t.exit));
+   const visible = tunnels.filter(
+@@ -225,6 +238,26 @@
+       maps: [initial],
+     });
+   }
++  function transportError(t: Tunnel) {
++    const tcpOnly = ["tcp", "tcpmux"].includes(t.transport);
++    if ((tcpOnly || (t.pool ?? 0) > 1) && t.maps.some((m) => m.udp))
++      return bi(
++        "برای UDP از QUIC، حالت خودکار یا H2 و WSS تک‌اتصالی استفاده کنید.",
++        "UDP Requires QUIC, Auto Or A Single H2 Or WSS Connection.",
++      );
++    if (
++      t.enabled &&
++      (tcpOnly || !!t.pool) &&
++      [t.ingress, t.exit].some(
++        (id) => peer(id)?.online && (peer(id)?.protocol ?? 0) < 4,
++      )
++    )
++      return bi(
++        "عامل تانل هر دو نود را به نسخهٔ ۰٫۶٫۰ یا جدیدتر ارتقا دهید.",
++        "Upgrade Both Tunnel Agents To 0.6.0 Or Later.",
++      );
++    return null;
++  }
+   function invalidPool(t: Tunnel) {
+     return t.maps.some(
+       (m) =>
+@@ -233,6 +266,11 @@
+     );
+   }
+   async function save(t: Tunnel) {
++    const issue = transportError(t);
++    if (issue) {
++      setError(issue);
++      return;
++    }
+     if (invalidPool(t)) return;
+     setBusy(true);
+     setError(null);
+@@ -599,6 +637,20 @@
+                   {(r?.compact || t.compact) && (
+                     <Badge>{bi("کم‌مصرف", "Compact")}</Badge>
+                   )}
++                  {r?.tx_bps != null && r.rx_bps != null && (
++                    <bdi dir="ltr" className="font-mono">
++                      ↑ {(r.tx_bps / 1e6).toFixed(2)} · ↓{" "}
++                      {(r.rx_bps / 1e6).toFixed(2)} Mbps
++                    </bdi>
++                  )}
++                  {r?.lanes != null && (
++                    <span>
++                      {bi("اتصال‌های لینک", "Link Connections")}{" "}
++                      <bdi className="font-mono" dir="ltr">
++                        {r.lanes}
++                      </bdi>
++                    </span>
++                  )}
+                   {!!r?.p95_us && (
+                     <bdi dir="ltr" className="font-mono">
+                       P95 {(r.p95_us / 1000).toFixed(1)} ms
+@@ -685,10 +737,41 @@
+                       RSS {x?.rss_kib ? (x.rss_kib / 1024).toFixed(1) : "—"} MiB
+                       · FD {x?.fds ?? "—"}
+                     </p>
++                    {x?.lanes != null && (
++                      <>
++                        <p className="font-mono text-xs" dir="ltr">
++                          ↑{" "}
++                          {x.tx_bps != null ? (x.tx_bps / 1e6).toFixed(2) : "—"}{" "}
++                          · ↓{" "}
++                          {x.rx_bps != null ? (x.rx_bps / 1e6).toFixed(2) : "—"}{" "}
++                          Mbps
++                        </p>
++                        <p className="text-xs">
++                          {bi("اتصال فعلی / اوج", "Connections / Peak")}{" "}
++                          <bdi className="font-mono" dir="ltr">
++                            {x.lanes} / {x.peak_lanes ?? "—"}
++                          </bdi>
++                        </p>
++                        <p className="text-xs">
++                          {bi("پردازندهٔ عامل", "Agent CPU")}{" "}
++                          <bdi className="font-mono" dir="ltr">
++                            {x.agent_cpu_milli != null
++                              ? (x.agent_cpu_milli / 10).toFixed(1) + "%"
++                              : "—"}
++                          </bdi>
++                        </p>
++                      </>
++                    )}
+                   </div>
+                 );
+               })}
+             </div>
++            <p className="text-xs text-[#FDFDFD]/70 leading-5">
++              {bi(
++                "نرخ زنده از اختلاف حجم در دو گزارش اخیر محاسبه می‌شود. حافظه، تعداد فایل‌های باز و پردازنده برای کل عامل نود هستند. هر ۱۰۰٪ معادل یک هسته است.",
++                "Live Rates Use The Last Two Reports. RSS, File Descriptors And CPU Cover The Whole Node Agent. 100% Represents One Core.",
++              )}
++            </p>
+             <section className="space-y-2">
+               <div className="flex items-center justify-between flex-wrap gap-2">
+                 <strong>
+@@ -793,6 +876,22 @@
+                         (watch.peak_rtt_us / 1000).toFixed(2) + " ms",
+                       ],
+                       [bi("اوج نشست‌ها", "Peak Sessions"), watch.peak_active],
++                      [
++                        bi("اوج مجموع دو جهت", "Peak Combined Rate"),
++                        watch.peak_bps != null
++                          ? (watch.peak_bps / 1e6).toFixed(2) + " Mbps"
++                          : "—",
++                      ],
++                      [
++                        bi("اوج اتصال‌های لینک", "Peak Link Connections"),
++                        watch.peak_lanes ?? "—",
++                      ],
++                      [
++                        bi("اوج پردازندهٔ عامل", "Peak Agent CPU"),
++                        watch.peak_cpu_milli != null
++                          ? (watch.peak_cpu_milli / 10).toFixed(1) + "%"
++                          : "—",
++                      ],
+                       [bi("اوج فایل‌های باز", "Peak FD"), watch.peak_fd || "—"],
+                     ].map(([label, v]) => (
+                       <div key={label} className="space-y-1">
+@@ -840,7 +939,10 @@
+             )}
+           </p>
+           <CopyableField
+-            label={bi("نصب و اتصال به همین پنل", "Install And Connect To This Panel")}
++            label={bi(
++              "نصب و اتصال به همین پنل",
++              "Install And Connect To This Panel",
++            )}
+             value={installer + " -s -- panel --url '" + panelURL + "'"}
+           />
+           <CopyableField
+@@ -861,7 +963,10 @@
+               "Once Both Nodes Confirm, The Tunnel Appears Here For Editing And Control. To Migrate BackPack Ports, Run This On The Listening Server And Use The New Link On The Second Server.",
+             )}
+           </p>
+-          <CopyableField label={bi("انتقال پورت‌ها", "Migrate Ports")} value="sudo tht addtunnel --migrate" />
++          <CopyableField
++            label={bi("انتقال پورت‌ها", "Migrate Ports")}
++            value="sudo tht addtunnel --migrate"
++          />
+         </div>
+       </EditorDrawer>
+       <EditorDrawer
+@@ -959,12 +1064,64 @@
+                     { value: "auto", label: "Auto · QUIC / H2" },
+                     { value: "quic", label: "QUIC" },
+                     { value: "wss", label: "WebSocket · TLS / WSS" },
+-                    { value: "h2", label: "TCP · TLS / H2" },
++                    { value: "h2", label: "HTTP/2 · TLS" },
++                    { value: "tcp", label: "TCP · TLS" },
++                    { value: "tcpmux", label: "TCPMUX · TLS" },
+                   ]}
+-                  onValueChange={(v) => update({ transport: v })}
++                  onValueChange={(v) =>
++                    update({
++                      transport: v,
++                      pool: ["auto", "quic"].includes(v)
++                        ? 0
++                        : (draft.pool ?? 0),
++                    })
++                  }
+                 />
+               </div>
+             </div>
++            {["tcp", "tcpmux", "h2", "wss"].includes(draft.transport) && (
++              <motion.div
++                initial={{ opacity: 0, y: 4 }}
++                animate={{ opacity: 1, y: 0 }}
++                className="space-y-2"
++              >
++                <p>
++                  {draft.transport === "tcp"
++                    ? bi("سقف اتصال‌های آماده", "Maximum Spare Connections")
++                    : bi("سقف اتصال‌های موازی", "Maximum Parallel Connections")}
++                </p>
++                <AppSelect
++                  value={String(draft.pool ?? 0)}
++                  options={[
++                    {
++                      value: "0",
++                      label: ["tcp", "tcpmux"].includes(draft.transport)
++                        ? bi("خودکار", "Automatic")
++                        : bi(
++                            "پیش‌فرض · یک اتصال",
++                            "Default · Single Connection",
++                          ),
++                    },
++                    ...Array.from({ length: 8 }, (_, i) => ({
++                      label: String(i + 1),
++                      value: String(i + 1),
++                    })),
++                  ]}
++                  onValueChange={(v) => update({ pool: Number(v) })}
++                />
++                <p className="text-xs text-[#FDFDFD]/70 leading-5">
++                  {draft.transport === "tcp"
++                    ? bi(
++                        "برای هر نشست یک اتصال TLS مستقل ساخته می‌شود. سقف فقط تعداد اتصال‌های آماده را محدود می‌کند.",
++                        "Each Session Uses A Separate TLS Connection. The Limit Applies To Spare Connections.",
++                      )
++                    : bi(
++                        "تعداد اتصال‌ها با بار تغییر می‌کند. ابتدا ۲ یا ۴ را امتحان کنید. سقف بالاتر ممکن است حافظهٔ بیشتری بخواهد.",
++                        "Connections Scale With Load. Start With 2 Or 4. A Higher Limit Can Use More Memory.",
++                      )}
++                </p>
++              </motion.div>
++            )}
+             <label className="block space-y-2">
+               <span>
+                 {bi("آدرس و پورت اتصال روی ", "Link IP And Port On ")}
+@@ -1209,7 +1366,8 @@
+             </div>
+             <InlineAlert
+               message={
+-                invalidPool(draft)
++                transportError(draft) ??
++                (invalidPool(draft)
+                   ? bi(
+                       "پورت‌های مقصد نباید تکراری باشند.",
+                       "Target Ports Must Be Unique.",
+@@ -1224,13 +1382,14 @@
+                           "گروه به خروجی‌های متفاوت و فهرست یکسان پورت‌های ورودی TCP نیاز دارد.",
+                           "Use Different Exits And Matching TCP Listen Ports For This Group.",
+                         )
+-                      : error
++                      : error)
+               }
+             />
+             <Button
+               className="w-full"
+               disabled={
+                 busy ||
++                !!transportError(draft) ||
+                 invalidPool(draft) ||
+                 draft.ingress === draft.exit ||
+                 wrongGroup(draft)
+diff --git a/crates/didvan-server/src/routes/tunnel_enroll.rs b/crates/didvan-server/src/routes/tunnel_enroll.rs
+--- a/crates/didvan-server/src/routes/tunnel_enroll.rs
++++ b/crates/didvan-server/src/routes/tunnel_enroll.rs
+@@ -19,6 +19,8 @@
+     proof: String,
+     reverse: bool,
+     transport: String,
++    #[serde(default)]
++    pool: u8,
+     endpoints: Vec<SocketAddr>,
+     maps: Vec<Mapping>,
+ }
+@@ -104,6 +106,7 @@
+         enabled: true,
+         reverse: p.settings.reverse,
+         transport: p.settings.transport,
++        pool: p.settings.pool,
+         endpoints: p.settings.endpoints,
+         maps: p.settings.maps,
+         group: String::new(),

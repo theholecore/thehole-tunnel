@@ -1,0 +1,8 @@
+{"profile": "0.3.0", "test": "bench", "mode": "wss", "one_way_mbps": [1536.4, 1987.6, 1955.3], "median": 1955.3, "idle_mib": [9.48, 9.55], "peak_mib": [11.8, 11.68], "cpu_percent_one_core": [99.0, 100.7]}
+{"profile": "0.3.0", "test": "limit", "mode": "h2", "held": 256, "before_kib": [9376, 9420], "after_kib": [10284, 9992], "delta_kib": 1480}
+{"profile": "0.3.0", "test": "limit", "mode": "quic", "held": 256, "before_kib": [9712, 9924], "after_kib": [10772, 10864], "delta_kib": 2000}
+{"profile": "0.3.0", "test": "limit", "mode": "wss", "held": 256, "before_kib": [9480, 9436], "after_kib": [10348, 9996], "delta_kib": 1428}
+{"profile": "lean", "test": "bench", "mode": "wss", "one_way_mbps": [1274.8, 1693.5, 1715.4], "median": 1693.5, "idle_mib": [9.1, 9.33], "peak_mib": [9.74, 10.01], "cpu_percent_one_core": [78.0, 76.1]}
+{"profile": "lean", "test": "limit", "mode": "h2", "held": 256, "before_kib": [9108, 9036], "after_kib": [9884, 9528], "delta_kib": 1268}
+{"profile": "lean", "test": "limit", "mode": "quic", "held": 256, "before_kib": [9476, 9548], "after_kib": [10432, 10420], "delta_kib": 1828}
+{"profile": "lean", "test": "limit", "mode": "wss", "held": 256, "before_kib": [9356, 9300], "after_kib": [10144, 9800], "delta_kib": 1288}

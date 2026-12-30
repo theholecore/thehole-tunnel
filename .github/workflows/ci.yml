@@ -16,4 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate installer syntax
-        run: bash -n install.sh
+        run: |
+          bash -n install.sh
+          bash -n install-kit.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test and build
+        run: |
+          cargo test --locked
+          cargo build --release --locked
