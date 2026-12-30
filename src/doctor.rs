@@ -124,6 +124,19 @@ pub fn render_text(report: &Report) -> String {
     lines.join("\n")
 }
 
+pub fn check_file(file: &crate::config::File) -> Vec<Check> {
+    let mut checks = Vec::new();
+    match file.plan.validate() {
+        Ok(()) => checks.push(Check::ok("plan", "valid")),
+        Err(error) => checks.push(Check::fail("plan", error.to_string())),
+    }
+    match crate::link::validate(&file.identity, &file.plan) {
+        Ok(()) => checks.push(Check::ok("identity", "valid")),
+        Err(error) => checks.push(Check::fail("identity", error.to_string())),
+    }
+    checks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +192,83 @@ mod tests {
         assert!(text.contains("127.0.0.1:7443"));
         assert!(text.contains("mean 4.5 ms"));
         assert!(text.contains("jitter 0.5 ms"));
+    }
+
+    fn test_file() -> Result<crate::config::File> {
+        let me = crate::config::Identity::generate()?;
+        let peer = crate::config::Identity::generate()?;
+        Ok(crate::config::File {
+            identity: me,
+            plan: crate::config::Plan {
+                id: uuid::Uuid::new_v4(),
+                revision: uuid::Uuid::new_v4(),
+                ingress: true,
+                reverse: true,
+                transport: crate::config::Transport::Tcp,
+                endpoints: vec!["127.0.0.1:7443".parse()?],
+                maps: vec![crate::config::Map {
+                    listen: 8080,
+                    target: 9000,
+                    udp: false,
+                    backups: Vec::new(),
+                    balance: false,
+                }],
+                peer_cert: peer.cert,
+                group: String::new(),
+                priority: 0,
+                probe: 0,
+                survey: false,
+                compact: false,
+                pool: 0,
+            },
+            bind: "127.0.0.1".parse()?,
+            runtime: None,
+            managed: false,
+        })
+    }
+
+    #[test]
+    fn valid_file_has_no_failed_checks() -> Result<()> {
+        let checks = super::check_file(&test_file()?);
+        assert!(checks.iter().all(|check| check.status != Status::Fail));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_mapping_is_reported_as_plan_failure() -> Result<()> {
+        let mut file = test_file()?;
+        file.plan.maps[0].target = 0;
+        let checks = super::check_file(&file);
+        let plan = checks
+            .iter()
+            .find(|check| check.name == "plan")
+            .ok_or_else(|| anyhow::anyhow!("plan check missing"))?;
+        assert_eq!(plan.status, Status::Fail);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_identity_is_reported_as_identity_failure() -> Result<()> {
+        let mut file = test_file()?;
+        file.plan.peer_cert = file.identity.cert.clone();
+        let checks = super::check_file(&file);
+        let identity = checks
+            .iter()
+            .find(|check| check.name == "identity")
+            .ok_or_else(|| anyhow::anyhow!("identity check missing"))?;
+        assert_eq!(identity.status, Status::Fail);
+        Ok(())
+    }
+
+    #[test]
+    fn report_never_contains_identity_private_key() -> Result<()> {
+        let file = test_file()?;
+        let mut report = Report::new();
+        report.checks = super::check_file(&file);
+        let json = render_json(&report)?;
+        let text = render_text(&report);
+        assert!(!json.contains(&file.identity.key));
+        assert!(!text.contains(&file.identity.key));
+        Ok(())
     }
 }
