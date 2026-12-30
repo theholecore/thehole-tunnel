@@ -210,7 +210,7 @@ async fn supervise(ctx: Ctx, id: Identity) {
         delay = (delay * 2).min(15);
     }
 }
-fn load(path: PathBuf) -> Result<File> {
+pub(crate) fn load(path: PathBuf) -> Result<File> {
     let f: File = serde_json::from_slice(&std::fs::read(path)?)?;
     f.plan.validate()?;
     link::validate(&f.identity, &f.plan)?;

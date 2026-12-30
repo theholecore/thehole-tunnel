@@ -216,6 +216,64 @@ pub async fn measure_tcp(
     })
 }
 
+pub async fn run(
+    file: Option<&std::path::Path>,
+    target: Option<&str>,
+    attempts: u32,
+    timeout: Duration,
+) -> Report {
+    let mut report = Report::new();
+    if !(1..=60).contains(&attempts) {
+        report.checks.push(Check::fail(
+            "arguments",
+            format!("attempts must be between 1 and 60 (got {attempts})"),
+        ));
+        return report;
+    }
+    if let Some(path) = file {
+        match crate::load(path.to_path_buf()) {
+            Ok(file) => {
+                report.tunnel_id = Some(file.plan.id);
+                let mut checks = check_file(&file);
+                for endpoint in &file.plan.endpoints {
+                    checks.push(probe_endpoint(*endpoint, timeout).await);
+                }
+                report.checks.extend(checks);
+            }
+            Err(error) => report.checks.push(Check::fail("config", error.to_string())),
+        }
+    }
+    if let Some(target) = target {
+        match measure_tcp(target, attempts, timeout).await {
+            Ok(path) => {
+                let status = if path.failed == 0 {
+                    Status::Ok
+                } else if path.succeeded == 0 {
+                    Status::Fail
+                } else {
+                    Status::Warn
+                };
+                report.checks.push(Check::new(
+                    "target",
+                    status,
+                    format!(
+                        "{}: {}/{} attempts succeeded",
+                        path.target, path.succeeded, path.attempts
+                    ),
+                ));
+                report.path = Some(path);
+            }
+            Err(error) => report.checks.push(Check::fail("target", error.to_string())),
+        }
+    }
+    if file.is_none() && target.is_none() {
+        report
+            .checks
+            .push(Check::fail("input", "provide --file and/or --target"));
+    }
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +510,134 @@ mod tests {
             super::measure_tcp(&addr.to_string(), 1, std::time::Duration::from_millis(200)).await?;
         assert_eq!(report.mean_ms, None);
         assert_eq!(report.jitter_ms, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_reads_valid_config_and_checks_endpoints() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let mut file = test_file()?;
+        file.plan.endpoints = vec![addr];
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("tunnel.json");
+        crate::config::save(&path, &file)?;
+        let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(500)).await;
+        assert_eq!(report.tunnel_id, Some(file.plan.id));
+        assert!(!report.has_failure());
+        drop(listener);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_turns_bad_file_into_failed_check() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("broken.json");
+        std::fs::write(&path, b"not json")?;
+        let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(100)).await;
+        assert!(report.has_failure());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "config" && check.status == Status::Fail)
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_marks_bad_target_as_failed_check() {
+        let report = super::run(
+            None,
+            Some("not-an-address"),
+            1,
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert!(report.has_failure());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "target" && check.status == Status::Fail)
+        );
+    }
+
+    #[tokio::test]
+    async fn run_requires_an_input() {
+        let report = super::run(None, None, 1, std::time::Duration::from_millis(100)).await;
+        assert!(report.has_failure());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "input" && check.status == Status::Fail)
+        );
+    }
+
+    #[tokio::test]
+    async fn run_rejects_out_of_range_attempts() {
+        let timeout = std::time::Duration::from_millis(100);
+        for attempts in [0, 61] {
+            let report = super::run(None, Some("127.0.0.1:1"), attempts, timeout).await;
+            assert!(report.has_failure());
+            assert!(
+                report
+                    .checks
+                    .iter()
+                    .any(|check| check.name == "arguments" && check.status == Status::Fail)
+            );
+            assert!(report.checks.iter().all(|check| check.name != "target"));
+        }
+    }
+
+    #[tokio::test]
+    async fn run_measures_reachable_target() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let report = super::run(
+            None,
+            Some(&addr.to_string()),
+            1,
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+        assert!(!report.has_failure());
+        assert!(report.path.is_some());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "target" && check.status == Status::Ok)
+        );
+        drop(listener);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_marks_unreachable_target_as_failed_check() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        let report = super::run(
+            None,
+            Some(&addr.to_string()),
+            1,
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+        assert!(report.has_failure());
+        assert!(report.path.is_some());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "target" && check.status == Status::Fail)
+        );
         Ok(())
     }
 }
