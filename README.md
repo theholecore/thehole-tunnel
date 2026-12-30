@@ -80,3 +80,7 @@ Direct link handoff runs BackPack on both ends. Native migration creates a new p
 Include versions, direction, transport and a redacted error in a [new issue](https://github.com/theholecore/thehole-tunnel/issues/new/choose). Keep setup links, node keys, tokens and configuration files private. در گزارش عمومی، لینک، توکن، کلید نود، IP و فایل تنظیمات را حذف کنید.
 
 This repository distributes the installer and Linux release binaries. The panel and private node configurations are separate.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE).
