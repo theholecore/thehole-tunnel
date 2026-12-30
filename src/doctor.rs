@@ -216,6 +216,25 @@ pub async fn measure_tcp(
     })
 }
 
+fn config_error_detail(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<serde_json::Error>() {
+        Some(parse) => {
+            let kind = match parse.classify() {
+                serde_json::error::Category::Io => "I/O",
+                serde_json::error::Category::Syntax => "syntax",
+                serde_json::error::Category::Data => "data",
+                serde_json::error::Category::Eof => "unexpected end",
+            };
+            format!(
+                "invalid configuration file ({kind} error at line {}, column {})",
+                parse.line(),
+                parse.column()
+            )
+        }
+        None => error.to_string(),
+    }
+}
+
 pub async fn run(
     file: Option<&std::path::Path>,
     target: Option<&str>,
@@ -240,7 +259,9 @@ pub async fn run(
                 }
                 report.checks.extend(checks);
             }
-            Err(error) => report.checks.push(Check::fail("config", error.to_string())),
+            Err(error) => report
+                .checks
+                .push(Check::fail("config", config_error_detail(&error))),
         }
     }
     if let Some(target) = target {
@@ -545,6 +566,28 @@ mod tests {
                 .iter()
                 .any(|check| check.name == "config" && check.status == Status::Fail)
         );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_does_not_leak_malformed_config_contents() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("leaky.json");
+        std::fs::write(&path, br#"{"identity":"SENTINEL_KEY"}"#)?;
+        let report = super::run(Some(&path), None, 1, std::time::Duration::from_millis(100)).await;
+        assert!(report.has_failure());
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|check| check.name == "config" && check.status == Status::Fail)
+        );
+        let json = render_json(&report)?;
+        let text = render_text(&report);
+        assert!(!json.contains("SENTINEL_KEY"));
+        assert!(!text.contains("SENTINEL_KEY"));
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
