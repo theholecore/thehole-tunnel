@@ -118,6 +118,19 @@ enum Cmd {
     },
     #[command(about = "Validate a standalone configuration")]
     Check { file: PathBuf },
+    #[command(about = "Diagnose configuration, endpoints and TCP path health")]
+    Doctor {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, default_value_t = 15)]
+        attempts: u32,
+        #[arg(long, default_value_t = 1000)]
+        timeout_ms: u64,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Synchronize tunnels with Gozar")]
     Agent(managed::Args),
 }
@@ -404,6 +417,30 @@ async fn execute(cli: Cli) -> Result<()> {
             println!("Created ingress.json and exit.json. Keep each file private.");
         }
         Cmd::Check { file } => println!("{} valid", load(file)?.plan.id),
+        Cmd::Doctor {
+            file,
+            target,
+            attempts,
+            timeout_ms,
+            json,
+        } => {
+            let report = doctor::run(
+                file.as_deref(),
+                target.as_deref(),
+                attempts,
+                std::time::Duration::from_millis(timeout_ms),
+            )
+            .await;
+            let text = if json {
+                doctor::render_json(&report)?
+            } else {
+                doctor::render_text(&report)
+            };
+            println!("{text}");
+            if report.has_failure() {
+                std::process::exit(1);
+            }
+        }
         Cmd::Run { file, status_file } => {
             let path = file;
             let file = load(path.clone())?;
