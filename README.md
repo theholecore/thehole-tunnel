@@ -54,6 +54,17 @@ curl -fsSL https://raw.githubusercontent.com/theholecore/thehole-tunnel/main/ins
 
 در [آزمون ایران و ترکیه](BENCHMARKS.md) میانهٔ سرعت TCPMUX با سقف ۲ اتصال در سه دور ۱۸۳٫۳۰ مگابیت‌برثانیه بود. بازهٔ ۹۶٫۰۹ تا ۲۲۵٫۹۳ نشان می‌دهد نتیجه به شرایط مسیر حساس است. QUIC در این آزمایش پاسخ معتبر نداد. برای جایگزینی کامل، رفتار مسیر در ساعات شلوغ و بازیابی پس از قطعی را هم بسنجید و راه بازگشت را حفظ کنید.
 
+## بررسی سلامت با `tht doctor`
+
+`tht doctor` با `--file` پیکربندی و هویت را بررسی می‌کند و به endpointهای پلن وصل می‌شود؛ با `--target` یک مقصد TCP را از نظر دسترسی و کیفیت مسیر می‌سنجد. این دو را می‌توان با هم داد. این فرمان محلی و فقط‌خواندنی است: فایل‌ها یا سرویس‌های موجود را تغییر نمی‌دهد، تانل فعال را عوض نمی‌کند و کلید خصوصی را چاپ نمی‌کند. دست‌کم یکی از `--file` یا `--target` باید داده شود.
+
+```bash
+tht doctor --file ingress.json
+tht doctor --target 203.0.113.10:7443 --attempts 15 --json
+```
+
+خروجی پیش‌فرض متنی است و با `--json` گزارش با ساختار پایدار شامل `version`، `tunnel_id`، `checks` و `path` چاپ می‌شود. اگر هیچ بررسی‌ای وضعیت `fail` نداشته باشد exit code صفر است؛ در غیر این صورت فرمان با exit code `1` خارج می‌شود. `--attempts` پیش‌فرض ۱۵ و در بازهٔ ۱ تا ۶۰ است و `--timeout-ms` مهلت هر اتصال TCP را تعیین می‌کند (پیش‌فرض ۱۰۰۰ میلی‌ثانیه و در بازهٔ ۱ تا ۶۰۰۰۰). اندازه‌گیری‌ها فقط کیفیت اتصال TCP را نشان می‌دهند و جای بررسی سرویس پشت تانل را نمی‌گیرند.
+
 ## Quick start
 
 Run the installer on both Linux x86_64 hosts. Use `sudo tht` for the Persian menu or the CLI commands below. For Gozar management, first run `sudo tht panel` on both hosts with each node's own key and the same HTTPS panel URL. Use one controller per node. A compatible Gozar server with CLI enrollment is required.
