@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+use tokio::net::{TcpStream, lookup_host};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +140,82 @@ pub fn check_file(file: &crate::config::File) -> Vec<Check> {
     checks
 }
 
+pub async fn probe_endpoint(addr: SocketAddr, timeout: Duration) -> Check {
+    let started = Instant::now();
+    match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+        Ok(Ok(stream)) => {
+            let elapsed = started.elapsed();
+            drop(stream);
+            Check::ok(
+                "endpoint",
+                format!("{addr} reachable in {} ms", elapsed.as_millis()),
+            )
+        }
+        Ok(Err(error)) => Check::fail("endpoint", format!("{addr}: {error}")),
+        Err(_) => Check::fail(
+            "endpoint",
+            format!("{addr}: timed out after {} ms", timeout.as_millis()),
+        ),
+    }
+}
+
+pub async fn measure_tcp(
+    target: &str,
+    attempts: u32,
+    timeout: Duration,
+) -> anyhow::Result<PathReport> {
+    if target.trim().is_empty() {
+        anyhow::bail!("target must not be empty");
+    }
+    if attempts == 0 || attempts > 60 {
+        anyhow::bail!("attempts must be between 1 and 60");
+    }
+    let mut resolved = tokio::time::timeout(timeout, lookup_host(target))
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "{target}: resolution timed out after {} ms",
+                timeout.as_millis()
+            )
+        })?
+        .map_err(|error| anyhow::anyhow!("{target}: resolution failed: {error}"))?;
+    let addr = resolved
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("{target}: resolved to no addresses"))?;
+    let mut rtts = Vec::with_capacity(attempts as usize);
+    for _ in 0..attempts {
+        let started = Instant::now();
+        match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                drop(stream);
+                rtts.push(elapsed_ms);
+            }
+            Ok(Err(_)) | Err(_) => {}
+        }
+    }
+    let succeeded = rtts.len() as u32;
+    let mean_ms = if rtts.is_empty() {
+        None
+    } else {
+        Some(rtts.iter().sum::<f64>() / rtts.len() as f64)
+    };
+    let jitter_ms = if rtts.len() < 2 {
+        None
+    } else {
+        let total: f64 = rtts.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum();
+        Some(total / (rtts.len() - 1) as f64)
+    };
+    Ok(PathReport {
+        target: target.to_string(),
+        attempts,
+        succeeded,
+        failed: attempts - succeeded,
+        mean_ms,
+        jitter_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +348,110 @@ mod tests {
         let text = render_text(&report);
         assert!(!json.contains(&file.identity.key));
         assert!(!text.contains(&file.identity.key));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn measures_local_tcp_listener() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _ = tokio::spawn(async move {
+            for _ in 0..3 {
+                let _ = listener.accept().await;
+            }
+        });
+        let report =
+            super::measure_tcp(&addr.to_string(), 3, std::time::Duration::from_millis(500)).await?;
+        assert_eq!(report.attempts, 3);
+        assert_eq!(report.succeeded, 3);
+        assert_eq!(report.failed, 0);
+        assert!(report.mean_ms.is_some_and(|value| value >= 0.0));
+        assert!(report.jitter_ms.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn closed_port_is_counted_as_failed() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        let report =
+            super::measure_tcp(&addr.to_string(), 2, std::time::Duration::from_millis(200)).await?;
+        assert_eq!(report.attempts, 2);
+        assert_eq!(report.succeeded, 0);
+        assert_eq!(report.failed, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_target_is_an_error() {
+        let result =
+            super::measure_tcp("not-an-address", 1, std::time::Duration::from_millis(100)).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn ipv6_loopback_target_is_supported() -> Result<()> {
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return Ok(());
+        };
+        let addr = listener.local_addr()?;
+        let _ = tokio::spawn(async move {
+            for _ in 0..2 {
+                let _ = listener.accept().await;
+            }
+        });
+        let report =
+            super::measure_tcp(&addr.to_string(), 2, std::time::Duration::from_millis(500)).await?;
+        assert_eq!(report.succeeded, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn endpoint_probe_reports_reachability() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _ = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let check = super::probe_endpoint(addr, std::time::Duration::from_millis(500)).await;
+        assert_eq!(check.status, Status::Ok);
+        assert!(check.detail.contains("reachable"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn endpoint_probe_reports_failure_for_closed_port() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        let check = super::probe_endpoint(addr, std::time::Duration::from_millis(500)).await;
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.detail.contains(&addr.to_string()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn measure_tcp_rejects_out_of_range_attempts_and_empty_target() {
+        let timeout = std::time::Duration::from_millis(100);
+        assert!(super::measure_tcp("127.0.0.1:1", 0, timeout).await.is_err());
+        assert!(
+            super::measure_tcp("127.0.0.1:1", 61, timeout)
+                .await
+                .is_err()
+        );
+        assert!(super::measure_tcp("", 1, timeout).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_path_has_no_metrics() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        let report =
+            super::measure_tcp(&addr.to_string(), 1, std::time::Duration::from_millis(200)).await?;
+        assert_eq!(report.mean_ms, None);
+        assert_eq!(report.jitter_ms, None);
         Ok(())
     }
 }
