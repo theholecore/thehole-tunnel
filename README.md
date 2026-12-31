@@ -1,107 +1,199 @@
-# TheHole Tunnel
+<p align="center">
+  <a href="https://github.com/theholecore/thehole-tunnel">
+    <img src=".github/assets/banner.png" alt="thehole tunnel — Encrypted Tunnels for Linux" width="100%">
+  </a>
+</p>
 
-Linux x86_64 · [v0.7.0](https://github.com/theholecore/thehole-tunnel/releases/tag/v0.7.0) · Rust · TCP, TCPMUX, H2, QUIC, WSS · TCP and UDP port forwarding · Gozar integration
+<h1 align="center">thehole tunnel</h1>
 
-[راهنمای فارسی](https://theholecore.github.io/fa/docs/tunnel/quick-start) · [English docs](https://theholecore.github.io/docs/tunnel/quick-start) · [Releases](https://github.com/theholecore/thehole-tunnel/releases) · [Field results](BENCHMARKS.md)
+<p align="center">
+  <strong>Mutually-authenticated TCP/UDP tunnels for Linux — TCP, TCPMUX, H2, QUIC &amp; WSS — with <a href="https://github.com/theholecore/gozar">Gozar</a> integration</strong>
+</p>
 
-## نصب روی هر دو سرور
+<p align="center">
+  <a href="https://github.com/theholecore/thehole-tunnel/releases/latest">
+    <img src="https://img.shields.io/github/v/release/theholecore/thehole-tunnel?style=flat-square&color=007BB5&label=release" alt="Latest Release">
+  </a>
+  <a href="https://github.com/theholecore/thehole-tunnel/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/theholecore/thehole-tunnel/ci.yml?event=pull_request&style=flat-square&label=CI" alt="CI">
+  </a>
+  <a href="https://theholecore.github.io">
+    <img src="https://img.shields.io/badge/docs-theholecore.github.io-007BB5?style=flat-square" alt="Official Documentation">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/theholecore/thehole-tunnel?style=flat-square&color=6E6E6E" alt="AGPL-3.0 License">
+  </a>
+  <a href="https://www.rust-lang.org">
+    <img src="https://img.shields.io/badge/rust-edition%202024-F08700?style=flat-square&logo=rust&logoColor=white" alt="Rust Edition 2024">
+  </a>
+  <a href="#quick-start">
+    <img src="https://img.shields.io/badge/platforms-Linux%20x86__64-6E6E6E?style=flat-square" alt="Platforms: Linux x86_64">
+  </a>
+  <a href="https://github.com/theholecore/gozar">
+    <img src="https://img.shields.io/badge/panel-Gozar-007BB5?style=flat-square" alt="Paired Panel">
+  </a>
+  <a href="https://github.com/theholecore/thehole-tunnel">
+    <img src="https://img.shields.io/github/stars/theholecore/thehole-tunnel?style=flat-square&color=6E6E6E" alt="GitHub Stars">
+  </a>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README-fa.md">فارسی</a> · <a href="https://theholecore.github.io">Website &amp; Docs</a> · <a href="https://github.com/theholecore/thehole-tunnel/releases">Releases</a> · <a href="BENCHMARKS.md">Field results</a>
+</p>
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Quick Start](#quick-start)
+- [Gozar Integration](#gozar-integration)
+- [Transport Selection](#transport-selection)
+- [Upgrades](#upgrades)
+- [BackPack Migration](#backpack-migration)
+- [Compatibility and Measurements](#compatibility-and-measurements)
+- [Health Checks](#health-checks)
+- [Build from Source](#build-from-source)
+- [Reporting Problems](#reporting-problems)
+- [License](#license)
+
+---
+
+## Overview
+
+**thehole tunnel** (`tht`) is a memory-safe, single-binary Rust tunnel engine for Linux x86_64. It connects two hosts with mutually-authenticated TLS 1.3 and forwards TCP and UDP services over `tcp`, `tcpmux`, `h2`, `wss`, `quic`, or `auto`.
+
+It can run standalone with private configuration files and one-time pairing links, or be managed from [Gozar](https://github.com/theholecore/gozar). In managed mode each node connects with its own key and the existing least-privilege allow-list model. The panel is not in the data path, and a compatible Gozar server with CLI enrollment is required for panel management.
+
+---
+
+## Features
+
+- **Mutually-authenticated transport** — TLS 1.3 with a per-node identity; private keys stay on their node.
+- **Multiple transports** — `tcp`, `tcpmux`, `h2`, `wss`, `quic`, and `auto`.
+- **Flexible forwarding** — direct or reverse roles, up to 32 TCP/UDP mappings, backup ports, round-robin load balancing, link groups with priority, and connection pools.
+- **Standalone or managed** — Persian terminal menu, one-time `thehole://` pairing links, systemd units, and Gozar agent synchronization.
+- **BackPack compatibility** — import/migrate BackPack port mappings without carrying over private keys or interface-specific transports.
+- **Operational tooling** — `tht doctor` diagnostics, offline installer, release checksums, and Prometheus-facing status in Gozar.
+
+---
+
+## Quick Start
+
+Run the installer on both Linux x86_64 hosts:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/theholecore/thehole-tunnel/main/install.sh | sudo bash
 ```
 
-برای نصب آفلاین، [نصاب تک‌فایلی](https://github.com/theholecore/thehole-tunnel/releases/latest/download/tht-install.sh) را بگیرید و با `sudo bash tht-install.sh` اجرا کنید. فایل‌های هر نسخه و SHA256SUMS در [انتشارها](https://github.com/theholecore/thehole-tunnel/releases) قرار دارند.
+For offline installation, download the single-file [installer](https://github.com/theholecore/thehole-tunnel/releases/latest/download/tht-install.sh) and run it with `sudo bash tht-install.sh`. Release files and `SHA256SUMS` are on the [releases page](https://github.com/theholecore/thehole-tunnel/releases).
 
-۱. برای مدیریت از گذر، قبل از ساخت تانل روی هر دو سرور `sudo tht panel` را بزنید و نشانی HTTPS پنل و کلید همان نود را وارد کنید. گذر باید از ثبت تانل CLI پشتیبانی کند. برای اجرای مستقل از این مرحله عبور کنید.
+1. **Optional Gozar management:** before creating tunnels, run `sudo tht panel` on both hosts and provide the HTTPS panel URL and the node's own key. Gozar must support CLI tunnel enrollment. Skip this step for standalone operation.
+2. **On the first host:** run `sudo tht create`. In reverse mode, enter the ingress IP and ports. For example, mapping `8080:9000` connects ingress port `8080` to port `9000` on the destination. The ingress listens on `127.0.0.1` by default.
+3. **On the second host:** keep the first terminal open and run `sudo tht addtunnel`. Paste the private `thehole://` link and confirm the ports after reviewing them. The link is intended for one-time setup and is valid for 10 minutes by default.
+4. **Check status:** run `sudo tht status`. Managed tunnels appear in Gozar after both nodes confirm. For legacy standalone profiles, run `sudo tht adopt NAME` on both sides; adopting stops the standalone process.
 
-۲. روی سرور اول `sudo tht create` را اجرا کنید. در حالت معکوس IP ورودی و پورت‌ها را وارد کنید. مثال `8080:9000` پورت ۸۰۸۰ ورودی را به ۹۰۰۰ روی مقصد متصل می‌کند. پیش‌فرض ورودی فقط روی `127.0.0.1` است.
+The default link port is `7443`. TCP is required for setup. Keep the TCP port open for TCP, TCPMUX, H2, and WSS. `auto` and QUIC also require UDP access. Allow only the peer access that is needed.
 
-۳. ترمینال اول را باز نگه دارید. روی سمت دوم `sudo tht addtunnel` بزنید و لینک محرمانهٔ `thehole://` را بچسبانید. پس از بررسی پورت‌ها تأیید کنید. لینک برای یک اتصال اولیه ساخته می‌شود و به‌صورت پیش‌فرض ۱۰ دقیقه اعتبار دارد.
+See the [Gozar guide](https://theholecore.github.io/docs/tunnel/gozar), [BackPack migration guide](https://theholecore.github.io/docs/tunnel/backpack), and [quick start](https://theholecore.github.io/docs/tunnel/quick-start).
 
-۴. وضعیت را با `sudo tht status` ببینید. تانل مدیریت‌شده پس از تأیید هر دو نود در فهرست تانل‌های گذر قرار می‌گیرد. برای انتقال تانل مستقل قدیمی به گذر بعد از اتصال هر دو نود روی هر سمت `sudo tht adopt NAME` بزنید. انتقال اجرای مستقل را متوقف می‌کند.
+---
 
-پورت پیش‌فرض لینک ۷۴۴۳ است. TCP برای راه‌اندازی لازم است. برای انتقال TCP، TCPMUX، H2 و WSS این پورت TCP را باز نگه دارید. در حالت خودکار و QUIC دسترسی UDP هم لازم است. فقط دسترسی موردنیاز همتا را مجاز کنید.
+## Gozar Integration
 
-[راهنمای کامل گذر و رفع مشکل](https://theholecore.github.io/fa/docs/tunnel/gozar) · [راهنمای مهاجرت و بازگشت](https://theholecore.github.io/fa/docs/tunnel/backpack)
+- Run `sudo tht panel` before creating tunnels on either host. Each side receives its own node key through a hidden prompt.
+- Use the same HTTPS panel URL on both nodes; one controller is required per node.
+- Tunnels created with `create` and `addtunnel` register automatically after both nodes connect.
+- Use `sudo tht adopt NAME` on both sides to migrate an existing standalone profile to Gozar.
+- Managed agents keep their local allow-list rules. If the controller is unreachable for more than 60 seconds, managed tunnels stop.
 
-## انتخاب روش و ارتقا به ۰٫۷
+The Gozar panel is the control plane; tunnel traffic goes directly between the two nodes.
 
-برای سرویس TCP روی یک پورت آزاد، دستور زیر را به‌جای `sudo tht create` روی شنونده اجرا کنید. آدرس نمونه را با نشانی قابل دسترس سرور اول عوض کنید. سمت دوم همان `sudo tht addtunnel` را اجرا می‌کند.
+---
 
-```bash
-sudo tht create --name iran --endpoint 192.0.2.10:7443 --transport tcpmux --pool 2 --map 8080:9000
-```
+## Transport Selection
 
-در TCPMUX چند جریان از اتصال‌های مشترک استفاده می‌کنند. برای UDP از Auto، QUIC یا H2 و WSS با تنظیم پیش‌فرض استفاده کنید. در نسخهٔ سازگار گذر می‌توانید سرعت، تأخیر، حافظه و CPU را ببینید و روی یک تانل آزمایشی بدون کاربر، روش‌های مختلف را بسنجید. آزمون انتخاب خودکار ممکن است مسیر را تا هشت دقیقه قطع و وصل کند.
+| Method | Use | `--pool` |
+|---|---|---|
+| `tcp` | One TLS connection per TCP stream; spare connections reduce stream startup latency. | 1–8, or 0 for automatic |
+| `tcpmux` | Multiple TCP streams over shared TLS connections with HTTP/2 framing and a dedicated ALPN. | 1–8, or 0 for automatic |
+| `h2` / `wss` | Single connection for TCP and UDP, or multiple connections for TCP ports. | 0 or 1 for single mode; 2–8 for parallel mode |
+| `auto` / `quic` | TCP and UDP mappings. | 0 only |
 
-برای ارتقا از ۰٫۵، از تنظیمات هر دو نود نسخهٔ پشتیبان بگیرید. در زمان نگهداری، نصاب عادی را روی هر دو طرف اجرا و سرویس‌های مرتبط را دوباره راه‌اندازی کنید. با `tht --version` نسخه را بررسی کنید. قابلیت آماده‌سازی نسخه با `--stage` مخصوص کنترلر ۰٫۶ روی systemd است. [راهنمای ارتقا و بازگشت](https://theholecore.github.io/fa/docs/tunnel/gozar)
+For TCP and TCPMUX the default cap is 6; with `--lean` it becomes 2. The agent starts with at most two spare connections, adds capacity with load, and reduces it after idle periods. In TCP mode the number of active connections can exceed `--pool`. Use `--limit` to control concurrent streams. Start with a pool of 2 on small nodes and 4 on busy paths, then decide from observed rate and RSS.
 
-## BackPack
+---
 
-برای نگه داشتن سرور BackPack، روی سرور دوم موتور BackPack لازم است. اگر نصب نیست، این فرمان نسخهٔ ۲٫۲٫۰ را از انتشار رسمی آن دانلود می‌کند و SHA256 بسته را بررسی می‌کند.
+## Upgrades
+
+Before upgrading from 0.5, back up both nodes. Run the normal installer on both hosts during a maintenance window, restart the affected services, and verify `tht --version` on each node. Staging with `--stage` requires an existing 0.6 controller running systemd. Test automatic selection only on an idle, dedicated pair because it can interrupt traffic. Optional Gozar features require a compatible panel, distributed separately.
+
+---
+
+## BackPack Migration
+
+To keep BackPack serving, the second host needs the BackPack engine. If it is not installed, the command below downloads BackPack 2.2.0 from its official release and verifies the package SHA-256:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/theholecore/thehole-tunnel/main/install.sh | sudo bash -s -- --with-backpack addtunnel
 ```
 
-لینک `backpack://` را فقط از سرور مورداعتماد بگیرید. TheHole بعد از تأیید لینک را به `backpack addtunnel` می‌دهد. در این حالت سرویس تحت مدیریت BackPack است و لینک موقتاً در آرگومان فرایند آن قرار می‌گیرد.
+Only accept a `backpack://` link from a trusted server. After validation, TheHole hands the link to `backpack addtunnel`. In this mode the service is managed by BackPack and the temporary link appears in the process arguments.
 
-برای مهاجرت پورت‌ها به TheHole، روی شنونده `sudo tht addtunnel --migrate` بزنید و لینک قبلی را وارد کنید. پورت‌های اشغال‌شده باید آزاد باشند. با `--endpoint IP:PORT` می‌توانید آدرس و پورت جدید لینک را تعیین کنید. روی سمت دوم لینک **جدید** را با `sudo tht addtunnel` وارد کنید. این روش پورت‌های قابل تبدیل TCP و UDP را منتقل می‌کند. تنظیمات رابط شبکه، کلیدها و روش انتقال اختصاصی BackPack منتقل نمی‌شوند.
+To migrate ports to TheHole, run `sudo tht addtunnel --migrate` on the listener and enter the old link. Occupied ports must be free first. Use `--endpoint IP:PORT` to choose a new address and port. On the other side, enter the **new** link with `sudo tht addtunnel`. This migration covers convertible TCP and UDP ports; BackPack network-interface settings, keys, and proprietary transports are not transferred.
 
-## آیا می‌توان BackPack را جایگزین کرد؟
+Use `sudo tht addtunnel --inspect` to preview a setup link without applying it.
 
-برای نگاشت‌های محلی TCP و UDP تا ۳۲ مورد، ابتدا روی پورت آزاد آزمایش کنید. هر پروتکل جداگانه شمرده می‌شود. در تست محلی لینک BackPack نسخهٔ ۲، موتور رسمی BackPack در هر دو سمت اجرا شد. مهاجرت مستقیم و معکوس هم با یک جفت تازهٔ TheHole برای TCP و UDP تأیید شد.
+---
 
-در [آزمون ایران و ترکیه](BENCHMARKS.md) میانهٔ سرعت TCPMUX با سقف ۲ اتصال در سه دور ۱۸۳٫۳۰ مگابیت‌برثانیه بود. بازهٔ ۹۶٫۰۹ تا ۲۲۵٫۹۳ نشان می‌دهد نتیجه به شرایط مسیر حساس است. QUIC در این آزمایش پاسخ معتبر نداد. برای جایگزینی کامل، رفتار مسیر در ساعات شلوغ و بازیابی پس از قطعی را هم بسنجید و راه بازگشت را حفظ کنید.
+## Compatibility and Measurements
 
-## بررسی سلامت با `tht doctor`
+For local TCP and UDP mappings (up to 32 entries), test first on a free port. Every protocol is counted separately. In the local BackPack v2 link test, the official BackPack engine ran on both sides. Direct and reverse migration were also verified with a fresh TheHole pair for TCP and UDP.
 
-`tht doctor` با `--file` پیکربندی و هویت را بررسی می‌کند و به endpointهای پلن وصل می‌شود؛ با `--target` یک مقصد TCP را از نظر دسترسی و کیفیت مسیر می‌سنجد. این دو را می‌توان با هم داد. این فرمان محلی و فقط‌خواندنی است: فایل‌ها یا سرویس‌های موجود را تغییر نمی‌دهد، تانل فعال را عوض نمی‌کند و کلید خصوصی را چاپ نمی‌کند. دست‌کم یکی از `--file` یا `--target` باید داده شود.
+In the [Iran–Türkiye measurements](BENCHMARKS.md), TCPMUX with a pool cap of two had a median of **183.30 Mbit/s** across three rounds. The range of 96.09–225.93 Mbit/s shows sensitivity to path conditions. QUIC produced no verified response on that route. Before a full replacement, measure behavior at peak hours and recovery after interruptions, and keep a rollback path. Raw data is in [`benchmarks/v0.7.0.json`](benchmarks/v0.7.0.json).
+
+---
+
+## Health Checks
+
+`tht doctor` validates the configuration and identity when given `--file`, probes the plan's endpoints over TCP, and measures TCP reachability and quality for `--target`. Both inputs may be combined. The command is local and read-only: it changes no existing files or services, does not change the active tunnel, and never prints private keys. At least one of `--file` or `--target` is required.
 
 ```bash
 tht doctor --file ingress.json
 tht doctor --target 203.0.113.10:7443 --attempts 15 --json
 ```
 
-خروجی پیش‌فرض متنی است و با `--json` گزارش با ساختار پایدار شامل `version`، `tunnel_id`، `checks` و `path` چاپ می‌شود. اگر هیچ بررسی‌ای وضعیت `fail` نداشته باشد exit code صفر است؛ در غیر این صورت فرمان با exit code `1` خارج می‌شود. `--attempts` پیش‌فرض ۱۵ و در بازهٔ ۱ تا ۶۰ است و `--timeout-ms` مهلت هر اتصال TCP را تعیین می‌کند (پیش‌فرض ۱۰۰۰ میلی‌ثانیه و در بازهٔ ۱ تا ۶۰۰۰۰). اندازه‌گیری‌ها فقط کیفیت اتصال TCP را نشان می‌دهند و جای بررسی سرویس پشت تانل را نمی‌گیرند.
+Output is text by default; `--json` prints a stable report with `version`, `tunnel_id`, `checks`, and `path`. The exit code is `0` when no check has `fail` status and `1` otherwise. `--attempts` defaults to 15 and accepts 1–60; `--timeout-ms` controls each TCP connect timeout (default 1000 ms, range 1–60000). These measurements describe TCP reachability and RTT/jitter only; they are not a substitute for testing the service behind the tunnel.
 
-## Quick start
+---
 
-Run the installer on both Linux x86_64 hosts. Use `sudo tht` for the Persian menu or the CLI commands below. For Gozar management, first run `sudo tht panel` on both hosts with each node's own key and the same HTTPS panel URL. Use one controller per node. A compatible Gozar server with CLI enrollment is required.
+## Build from Source
 
-- Start with `sudo tht create` on the listening host. Keep it open until pairing completes.
-- Run `sudo tht addtunnel` on the other host and paste the private one-time link. Review the ports before confirming.
-- Check `sudo tht status`. With systemd, the installer provides automatic startup. Without systemd, keep the foreground processes running.
-- Use `sudo tht addtunnel --inspect` to preview a BackPack setup link. Direct application uses the installed BackPack engine. To switch both hosts to TheHole, use `sudo tht addtunnel --migrate` on the new listener and pair the other side using the new TheHole link.
-
-## Transport and upgrades
-
-For a TCP-only service, use the `--transport tcpmux --pool 2` example above with your listener address. TCP uses a separate TLS connection per stream. TCPMUX shares connections. For UDP mappings keep `auto`, QUIC, H2 or WSS at their default pool settings. See [transport selection](https://theholecore.github.io/docs/tunnel/quick-start) for limits.
-
-Back up both nodes before upgrading from 0.5. Run the normal installer on both hosts during a maintenance window, restart the affected services and verify `tht --version` on each. Staging requires an existing 0.6 controller with systemd. The optional Gozar features require a compatible panel, distributed separately. Test automatic selection only on an idle, dedicated pair because it can interrupt traffic.
-
-## Compatibility and measurements
-
-Direct link handoff runs BackPack on both ends. Native migration creates a new pair with up to 32 individual local TCP or UDP mappings. In a short Iran–Türkiye test, TheHole 0.7 TCPMUX with a pool limit of two ranged from 96.09 to 225.93 Mbit/s across three verified rounds. QUIC produced no verified response on that route. Keep a fallback while you validate your own traffic and recovery needs.
-
-[BackPack migration](https://theholecore.github.io/docs/tunnel/backpack) · [Gozar enrollment](https://theholecore.github.io/docs/tunnel/gozar) · [Interactive comparison](https://theholecore.github.io/docs/tunnel/benchmarks) · [Field data](benchmarks/v0.7.0.json)
-
-## Reporting problems
-
-Include versions, direction, transport and a redacted error in a [new issue](https://github.com/theholecore/thehole-tunnel/issues/new/choose). Keep setup links, node keys, tokens and configuration files private. در گزارش عمومی، لینک، توکن، کلید نود، IP و فایل تنظیمات را حذف کنید.
-
-This repository contains the source, installer and Linux release binaries. The panel and private node configurations are separate.
-
-## Building from source
-
-This checkout includes the Rust source. With Rust 1.90 or newer:
+The repository includes the Rust source. Rust 1.90 or newer is required:
 
 ```bash
 cargo build --release --locked
 sudo bash install-kit.sh --no-menu
 ```
 
-`install.sh` installs the latest published release; `install-kit.sh` installs the binary built in this checkout.
+`install.sh` installs the latest published release; `install-kit.sh` installs the binary built in this checkout. To produce the release archive, source archive, installer, and checksums locally:
+
+```bash
+python3 scripts/package.py target/release/thehole-tunnel dist
+```
+
+The [release workflow](.github/workflows/release.yml) uses the same packaging step when a draft release is dispatched.
+
+---
+
+## Reporting Problems
+
+Include versions, direction, transport, and a redacted error in a [new issue](https://github.com/theholecore/thehole-tunnel/issues/new/choose). Keep setup links, node keys, tokens, IP addresses, and configuration files private.
+
+This repository contains the source, installer, and Linux release binaries. The panel and private node configurations are separate.
+
+---
 
 ## License
 
